@@ -1,0 +1,35 @@
+[package]
+name = "openclaw-gateway"
+version = "2026.2.17"
+edition = "2024"
+rust-version = "1.85"
+description = "OpenClaw Gateway — Rust core runtime"
+license = "MIT"
+default-run = "openclaw-gateway"
+
+[dependencies]
+tokio = { version = "1.49.0", features = ["full"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.149"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.22", features = ["env-filter", "json"] }
+uuid = { version = "1.21.0", features = ["v4"] }
+json5 = "0.4.1"
+dirs = "6.0.0"
+axum = { version = "0.8.4", features = ["ws"] }
+futures-util = "0.3"
+reqwest = { version = "0.12", features = ["json", "stream", "blocking"] }
+tokio-util = "0.7"
+cron = "0.12"
+chrono = "0.4"
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+[dev-dependencies]
+assert_cmd = "2.1.2"
+predicates = "3.1.4"
+tower = "0.5"
+tempfile = "3"
+
+[[bin]]
+name = "openclaw-gateway"
+path = "src/main.rs"

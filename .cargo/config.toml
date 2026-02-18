@@ -1,0 +1,15 @@
+[source.crates-io]
+replace-with = 'ustc-sparse'
+
+[source.ustc-sparse]
+registry = "sparse+https://mirrors.ustc.edu.cn/crates.io-index/"
+
+# Cross-compile to aarch64 (Pi/RK3588) using cargo-zigbuild or cross.
+# Install: cargo install cargo-zigbuild  (or: cargo install cross)
+# Build:  cargo zigbuild --target aarch64-unknown-linux-gnu --release
+# Or:     cross build --target aarch64-unknown-linux-gnu --release
+[target.aarch64-unknown-linux-gnu]
+# If using zig as linker (cargo-zigbuild handles this automatically):
+# linker = "zig"
+# If using a GNU cross-compiler:
+# linker = "aarch64-linux-gnu-gcc"

@@ -1,0 +1,35 @@
+{
+    // Test config matching a typical OpenClaw setup
+    gateway: {
+        port: 18789,
+        bind: "loopback",
+        auth: {
+            mode: "token",
+            token: "test-secret-token",
+        },
+    },
+    agents: {
+        defaults: {
+            model: {
+                primary: "ollama/qwen3-coder:32b",
+                fallbacks: [
+                    "openai/gpt-4.1",
+                    "anthropic/claude-sonnet-4-20250514",
+                ],
+            },
+        },
+        list: [
+            {
+                id: "main",
+                default: true,
+                name: "Main Agent",
+                workspace: "~/projects",
+            },
+            {
+                id: "helper",
+                name: "Helper",
+                model: "ollama/llama3",
+            },
+        ],
+    },
+}

@@ -1,0 +1,300 @@
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Instant;
+
+use axum::Router;
+use axum::extract::ws::WebSocketUpgrade;
+use axum::extract::{ConnectInfo, State};
+use axum::response::{IntoResponse, Json};
+use axum::routing::get;
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+
+use crate::config::types::OpenClawConfig;
+use crate::error::GatewayError;
+use crate::logging::create_subsystem_logger;
+use crate::server::auth::{ResolvedGatewayAuth, resolve_gateway_auth};
+use crate::server::ws::{ClientRegistry, handle_ws_connection};
+use crate::version;
+
+/// Shared server state accessible by all request handlers.
+#[derive(Clone)]
+pub struct ServerState {
+    pub config: Arc<OpenClawConfig>,
+    pub auth: ResolvedGatewayAuth,
+    pub started_at: Instant,
+    pub clients: ClientRegistry,
+}
+
+/// Create the axum Router with all HTTP + WS routes.
+/// Matches TypeScript `createGatewayHttpServer` in `src/gateway/server-http.ts`.
+pub fn create_router(state: ServerState) -> Router {
+    Router::new()
+        .route("/", get(chat_ui_handler))
+        .route("/health", get(health_handler))
+        .route("/ws", get(ws_upgrade_handler))
+        .with_state(state)
+}
+
+/// Serve a simple chat web UI for browser-based testing.
+async fn chat_ui_handler() -> axum::response::Html<&'static str> {
+    axum::response::Html(CHAT_UI_HTML)
+}
+
+const CHAT_UI_HTML: &str = r#"<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>OpenClaw Gateway</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #1a1a2e; color: #e0e0e0; height: 100vh; display: flex; flex-direction: column; }
+#header { padding: 12px 20px; background: #16213e; border-bottom: 1px solid #0f3460; display: flex; align-items: center; gap: 12px; }
+#header h1 { font-size: 16px; color: #e94560; }
+#status { font-size: 12px; padding: 3px 8px; border-radius: 10px; background: #333; }
+#status.connected { background: #1b5e20; color: #a5d6a7; }
+#status.disconnected { background: #b71c1c; color: #ef9a9a; }
+#messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 8px; }
+.msg { max-width: 80%; padding: 10px 14px; border-radius: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; font-size: 14px; }
+.msg.user { align-self: flex-end; background: #0f3460; color: #fff; border-bottom-right-radius: 4px; }
+.msg.assistant { align-self: flex-start; background: #222; color: #e0e0e0; border-bottom-left-radius: 4px; }
+.msg.system { align-self: center; background: transparent; color: #888; font-size: 12px; font-style: italic; }
+#input-area { padding: 12px 16px; background: #16213e; border-top: 1px solid #0f3460; display: flex; gap: 8px; }
+#input { flex: 1; padding: 10px 14px; border: 1px solid #0f3460; border-radius: 8px; background: #1a1a2e; color: #fff; font-size: 14px; outline: none; }
+#input:focus { border-color: #e94560; }
+#send { padding: 10px 20px; border: none; border-radius: 8px; background: #e94560; color: #fff; font-size: 14px; cursor: pointer; }
+#send:hover { background: #c73e54; }
+#send:disabled { background: #555; cursor: not-allowed; }
+</style>
+</head>
+<body>
+<div id="header">
+  <h1>🦀 OpenClaw Gateway</h1>
+  <span id="status" class="disconnected">未连接</span>
+</div>
+<div id="messages"></div>
+<div id="input-area">
+  <input id="input" placeholder="输入消息..." autocomplete="off" />
+  <button id="send" disabled>发送</button>
+</div>
+<script>
+const msgDiv = document.getElementById('messages');
+const input = document.getElementById('input');
+const sendBtn = document.getElementById('send');
+const statusEl = document.getElementById('status');
+let ws, connected = false, msgId = 0, currentAssistant = null;
+
+function addMsg(role, text) {
+  const div = document.createElement('div');
+  div.className = 'msg ' + role;
+  div.textContent = text;
+  msgDiv.appendChild(div);
+  msgDiv.scrollTop = msgDiv.scrollHeight;
+  return div;
+}
+
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  ws = new WebSocket(proto + '//' + location.host + '/ws');
+  ws.onopen = () => {
+    ws.send(JSON.stringify({type:'req',id:String(++msgId),method:'connect',params:{minProtocol:3,maxProtocol:3,client:{id:'web-ui',version:'dev',platform:'browser',mode:'operator'},auth:{token:'test'}}}));
+  };
+  ws.onmessage = (e) => {
+    try {
+      const data = JSON.parse(e.data);
+      if (data.type === 'res' && data.ok && data.payload && data.payload.type === 'hello-ok') {
+        connected = true;
+        statusEl.textContent = '已连接';
+        statusEl.className = 'connected';
+        sendBtn.disabled = false;
+        addMsg('system', '已连接到 Gateway — 可以开始对话');
+      } else if (data.type === 'event' && data.event === 'connect.challenge') {
+        // ignore challenge, connect is sent on open
+      } else if (data.type === 'event' && data.event === 'chat') {
+        const p = data.payload || {};
+        if (p.delta) {
+          if (!currentAssistant) { currentAssistant = addMsg('assistant', ''); }
+          currentAssistant.textContent += p.delta;
+          msgDiv.scrollTop = msgDiv.scrollHeight;
+        }
+        if (p.done) { currentAssistant = null; }
+      } else if (data.type === 'res' && data.ok && data.payload && data.payload.runId) {
+        // chat.send ack — streaming will follow
+      }
+    } catch(err) {}
+  };
+  ws.onclose = () => {
+    connected = false;
+    statusEl.textContent = '已断开';
+    statusEl.className = 'disconnected';
+    sendBtn.disabled = true;
+    addMsg('system', '连接已断开，3秒后重连...');
+    setTimeout(connect, 3000);
+  };
+}
+
+function send() {
+  const text = input.value.trim();
+  if (!text || !connected) return;
+  addMsg('user', text);
+  currentAssistant = null;
+  ws.send(JSON.stringify({type:'req',id:String(++msgId),method:'chat.send',params:{sessionKey:'webchat',message:text,idempotencyKey:'m'+msgId}}));
+  input.value = '';
+}
+
+sendBtn.onclick = send;
+input.onkeydown = (e) => { if (e.key === 'Enter') send(); };
+connect();
+</script>
+</body>
+</html>"#;
+
+/// WebSocket upgrade handler.
+/// Matches TypeScript `attachGatewayUpgradeHandler` in `src/gateway/server-http.ts`.
+async fn ws_upgrade_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<ServerState>,
+) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_ws_connection(socket, state.auth, state.clients, None))
+}
+
+/// Health endpoint handler.
+/// Returns `{"ok": true}` matching TypeScript gateway health endpoint.
+async fn health_handler(State(state): State<ServerState>) -> Json<Value> {
+    let uptime_secs = state.started_at.elapsed().as_secs();
+    Json(json!({
+        "ok": true,
+        "version": version::VERSION,
+        "protocol": version::PROTOCOL_VERSION,
+        "uptimeSeconds": uptime_secs,
+    }))
+}
+
+/// Start the HTTP server on the configured port.
+/// Matches TypeScript `startGatewayServer(port = 18789)` in `src/gateway/server.impl.ts`.
+pub async fn start_http_server(config: OpenClawConfig) -> Result<(), GatewayError> {
+    let log = create_subsystem_logger("gateway/http");
+    let port = config.gateway_port();
+
+    let bind_addr = resolve_bind_address(&config);
+    let addr: SocketAddr = format!("{bind_addr}:{port}").parse().map_err(|e| {
+        GatewayError::Config(format!("invalid bind address {bind_addr}:{port}: {e}"))
+    })?;
+
+    let auth = resolve_gateway_auth(&config);
+    let state = ServerState {
+        config: Arc::new(config),
+        auth,
+        started_at: Instant::now(),
+        clients: ClientRegistry::default(),
+    };
+
+    let app = create_router(state);
+
+    let listener = TcpListener::bind(addr).await.map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AddrInUse {
+            GatewayError::Config(format!(
+                "port {port} is already in use. Is another gateway instance running?"
+            ))
+        } else {
+            GatewayError::Io(e)
+        }
+    })?;
+
+    log.info(&format!("listening on {addr}"));
+
+    axum::serve(listener, app)
+        .await
+        .map_err(|e| GatewayError::Internal(format!("server error: {e}")))?;
+
+    Ok(())
+}
+
+/// Resolve the bind address from config.
+/// Matches TypeScript bind mode resolution in `src/gateway/server-http.ts`.
+fn resolve_bind_address(config: &OpenClawConfig) -> &str {
+    use crate::config::types::GatewayBindMode;
+
+    let bind = config
+        .gateway
+        .as_ref()
+        .and_then(|g| g.bind.as_ref())
+        .cloned()
+        .unwrap_or_default();
+
+    match bind {
+        GatewayBindMode::Loopback => "127.0.0.1",
+        GatewayBindMode::Lan => "0.0.0.0",
+        GatewayBindMode::Auto => "127.0.0.1",
+        GatewayBindMode::Custom => config
+            .gateway
+            .as_ref()
+            .and_then(|g| g.custom_bind_host.as_deref())
+            .unwrap_or("0.0.0.0"),
+        GatewayBindMode::Tailnet => "127.0.0.1", // simplified for MVP
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    fn test_state() -> ServerState {
+        let config = OpenClawConfig::default();
+        let auth = resolve_gateway_auth(&config);
+        ServerState {
+            config: Arc::new(config),
+            auth,
+            started_at: Instant::now(),
+            clients: ClientRegistry::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn health_returns_ok() {
+        let app = create_router(test_state());
+        let req = Request::builder()
+            .uri("/health")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["ok"], true);
+        assert_eq!(json["version"], version::VERSION);
+        assert_eq!(json["protocol"], version::PROTOCOL_VERSION);
+        assert!(json["uptimeSeconds"].is_number());
+    }
+
+    #[tokio::test]
+    async fn unknown_route_returns_404() {
+        let app = create_router(test_state());
+        let req = Request::builder()
+            .uri("/nonexistent")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn resolve_bind_loopback() {
+        let cfg = OpenClawConfig::default();
+        assert_eq!(resolve_bind_address(&cfg), "127.0.0.1");
+    }
+
+    #[test]
+    fn resolve_bind_lan() {
+        let json = r#"{"gateway":{"bind":"lan"}}"#;
+        let cfg: OpenClawConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(resolve_bind_address(&cfg), "0.0.0.0");
+    }
+}
