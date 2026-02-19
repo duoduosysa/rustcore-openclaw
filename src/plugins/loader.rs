@@ -27,10 +27,10 @@ pub struct PluginRegistrations {
     pub channels: Vec<(String, PluginChannelRegistration)>,
     pub tools: Vec<(String, PluginToolRegistration)>,
     pub gateway_methods: HashMap<String, String>, // method_name → plugin_id
-    pub hooks: Vec<(String, String, String)>,      // (plugin_id, event, hook_name)
-    pub http_handlers: Vec<(String, String)>,      // (plugin_id, path)
-    pub services: Vec<(String, String)>,           // (plugin_id, service_id)
-    pub cli_commands: Vec<(String, String)>,        // (plugin_id, command_name)
+    pub hooks: Vec<(String, String, String)>,     // (plugin_id, event, hook_name)
+    pub http_handlers: Vec<(String, String)>,     // (plugin_id, path)
+    pub services: Vec<(String, String)>,          // (plugin_id, service_id)
+    pub cli_commands: Vec<(String, String)>,      // (plugin_id, command_name)
     pub commands: Vec<(String, PluginCommandRegistration)>,
     pub providers: Vec<(String, PluginProviderRegistration)>,
     pub diagnostics: Vec<PluginDiagnostic>,
@@ -67,12 +67,23 @@ impl LoadedPlugin {
     }
 
     /// Simulate calling handle_http_request on the plugin.
-    pub fn handle_http_request(&self, path: &str, method: &str, headers: &str, body: &str) -> String {
+    pub fn handle_http_request(
+        &self,
+        path: &str,
+        method: &str,
+        headers: &str,
+        body: &str,
+    ) -> String {
         json!({"status": 501, "body": "WASM HTTP handler not yet wired"}).to_string()
     }
 
     /// Simulate calling handle_tool_call on the plugin.
-    pub fn handle_tool_call(&self, tool_name: &str, tool_call_id: &str, params_json: &str) -> String {
+    pub fn handle_tool_call(
+        &self,
+        tool_name: &str,
+        tool_call_id: &str,
+        params_json: &str,
+    ) -> String {
         json!({"error": "WASM tool call not yet wired"}).to_string()
     }
 
@@ -114,22 +125,30 @@ impl PluginStore {
 
     pub async fn get_by_gateway_method(&self, method: &str) -> Option<LoadedPlugin> {
         let map = self.plugins.read().await;
-        map.values().find(|p| p.gateway_methods.contains(&method.to_string())).cloned()
+        map.values()
+            .find(|p| p.gateway_methods.contains(&method.to_string()))
+            .cloned()
     }
 
     pub async fn get_by_channel(&self, channel_id: &str) -> Option<LoadedPlugin> {
         let map = self.plugins.read().await;
-        map.values().find(|p| p.channel_ids.contains(&channel_id.to_string())).cloned()
+        map.values()
+            .find(|p| p.channel_ids.contains(&channel_id.to_string()))
+            .cloned()
     }
 
     pub async fn get_by_tool(&self, tool_name: &str) -> Option<LoadedPlugin> {
         let map = self.plugins.read().await;
-        map.values().find(|p| p.tool_names.contains(&tool_name.to_string())).cloned()
+        map.values()
+            .find(|p| p.tool_names.contains(&tool_name.to_string()))
+            .cloned()
     }
 
     pub async fn get_by_http_path(&self, path: &str) -> Option<LoadedPlugin> {
         let map = self.plugins.read().await;
-        map.values().find(|p| p.http_paths.iter().any(|hp| path.starts_with(hp))).cloned()
+        map.values()
+            .find(|p| p.http_paths.iter().any(|hp| path.starts_with(hp)))
+            .cloned()
     }
 
     pub async fn list(&self) -> Vec<LoadedPlugin> {
@@ -183,10 +202,7 @@ pub async fn load_openclaw_plugins(
     let mut registrations = PluginRegistrations::default();
 
     // Step 1: Discover
-    let discovery = discover_plugins(
-        options.workspace_dir.as_deref(),
-        &options.extra_paths,
-    );
+    let discovery = discover_plugins(options.workspace_dir.as_deref(), &options.extra_paths);
     registrations.diagnostics.extend(discovery.diagnostics);
 
     if discovery.candidates.is_empty() {
@@ -194,7 +210,10 @@ pub async fn load_openclaw_plugins(
         return (store, registrations);
     }
 
-    log.info(&format!("loading {} plugin candidate(s)", discovery.candidates.len()));
+    log.info(&format!(
+        "loading {} plugin candidate(s)",
+        discovery.candidates.len()
+    ));
     let mut seen_ids: HashMap<String, PluginOrigin> = HashMap::new();
 
     // Step 2: Load each candidate
@@ -234,50 +253,77 @@ pub async fn load_openclaw_plugins(
                 }
                 for method in &plugin_regs.gateway_methods {
                     gw_methods.push(method.clone());
-                    registrations.gateway_methods.insert(method.clone(), plugin_id.clone());
+                    registrations
+                        .gateway_methods
+                        .insert(method.clone(), plugin_id.clone());
                 }
                 for (event, hook_name) in &plugin_regs.hooks {
-                    registrations.hooks.push((plugin_id.clone(), event.clone(), hook_name.clone()));
+                    registrations
+                        .hooks
+                        .push((plugin_id.clone(), event.clone(), hook_name.clone()));
                 }
                 for path in &plugin_regs.http_handlers {
                     http_paths.push(path.clone());
-                    registrations.http_handlers.push((plugin_id.clone(), path.clone()));
+                    registrations
+                        .http_handlers
+                        .push((plugin_id.clone(), path.clone()));
                 }
                 for svc_id in &plugin_regs.services {
                     service_ids.push(svc_id.clone());
-                    registrations.services.push((plugin_id.clone(), svc_id.clone()));
+                    registrations
+                        .services
+                        .push((plugin_id.clone(), svc_id.clone()));
                 }
                 for cmd in &plugin_regs.cli_commands {
-                    registrations.cli_commands.push((plugin_id.clone(), cmd.clone()));
+                    registrations
+                        .cli_commands
+                        .push((plugin_id.clone(), cmd.clone()));
                 }
                 for cmd in &plugin_regs.commands {
-                    registrations.commands.push((plugin_id.clone(), cmd.clone()));
+                    registrations
+                        .commands
+                        .push((plugin_id.clone(), cmd.clone()));
                 }
                 for prov in &plugin_regs.providers {
-                    registrations.providers.push((plugin_id.clone(), prov.clone()));
+                    registrations
+                        .providers
+                        .push((plugin_id.clone(), prov.clone()));
                 }
 
-                // Register in the legacy PluginRegistry
-                registry.register(PluginEntry {
-                    id: plugin_id.clone(),
-                    name: metadata.name.clone(),
-                    version: metadata.version.clone(),
-                    description: metadata.description.clone(),
-                    status: PluginStatus::Loaded,
-                    gateway_methods: gw_methods.clone(),
-                }).await;
+                // Register in the PluginRegistry
+                registry
+                    .register(PluginEntry {
+                        id: plugin_id.clone(),
+                        name: metadata.name.clone(),
+                        version: metadata.version.clone(),
+                        description: metadata.description.clone(),
+                        status: PluginStatus::Loaded,
+                        source: Some(candidate.source.clone()),
+                        kind: metadata.kind.clone(),
+                        gateway_methods: gw_methods.clone(),
+                        tool_names: tool_names.clone(),
+                        channel_ids: channel_ids.clone(),
+                        services: service_ids.clone(),
+                        ..Default::default()
+                    })
+                    .await;
 
                 // Store the loaded plugin instance
-                store.insert(&plugin_id, LoadedPlugin {
-                    metadata,
-                    source: candidate.source.clone(),
-                    origin: candidate.origin.clone(),
-                    gateway_methods: gw_methods,
-                    tool_names,
-                    channel_ids,
-                    service_ids,
-                    http_paths,
-                }).await;
+                store
+                    .insert(
+                        &plugin_id,
+                        LoadedPlugin {
+                            metadata,
+                            source: candidate.source.clone(),
+                            origin: candidate.origin.clone(),
+                            gateway_methods: gw_methods,
+                            tool_names,
+                            channel_ids,
+                            service_ids,
+                            http_paths,
+                        },
+                    )
+                    .await;
 
                 log.info(&format!("loaded plugin: {plugin_id}"));
             }
@@ -299,7 +345,9 @@ pub async fn load_openclaw_plugins(
         for plugin in &plugins {
             for svc_id in &plugin.service_ids {
                 plugin.start_service(svc_id);
-                registry.set_status(&plugin.metadata.id, PluginStatus::Running).await;
+                registry
+                    .set_status(&plugin.metadata.id, PluginStatus::Running)
+                    .await;
             }
         }
     }
@@ -428,10 +476,7 @@ mod tests {
     #[tokio::test]
     async fn load_no_plugins() {
         let registry = PluginRegistry::default();
-        let (store, regs) = load_openclaw_plugins(
-            PluginLoadOptions::default(),
-            &registry,
-        ).await;
+        let (store, regs) = load_openclaw_plugins(PluginLoadOptions::default(), &registry).await;
         assert_eq!(store.count().await, 0);
         assert!(regs.channels.is_empty());
     }
@@ -444,12 +489,16 @@ mod tests {
 
         // Write a fake .wasm and manifest
         std::fs::write(ext_dir.join("test.wasm"), b"\0asm\x01\x00\x00\x00").unwrap();
-        std::fs::write(ext_dir.join("openclaw.plugin.json"), r#"{
+        std::fs::write(
+            ext_dir.join("openclaw.plugin.json"),
+            r#"{
             "id": "test-plugin",
             "name": "Test Plugin",
             "version": "1.0.0",
             "description": "A test plugin"
-        }"#).unwrap();
+        }"#,
+        )
+        .unwrap();
 
         let registry = PluginRegistry::default();
         let (store, _regs) = load_openclaw_plugins(
@@ -458,7 +507,8 @@ mod tests {
                 ..Default::default()
             },
             &registry,
-        ).await;
+        )
+        .await;
 
         assert_eq!(store.count().await, 1);
         let plugin = store.get("test-plugin").await.unwrap();
@@ -482,7 +532,11 @@ mod tests {
             let d = ext_dir.join(dir_name);
             std::fs::create_dir(&d).unwrap();
             std::fs::write(d.join("p.wasm"), b"\0asm\x01\x00\x00\x00").unwrap();
-            std::fs::write(d.join("openclaw.plugin.json"), r#"{"id":"dup","name":"Dup"}"#).unwrap();
+            std::fs::write(
+                d.join("openclaw.plugin.json"),
+                r#"{"id":"dup","name":"Dup"}"#,
+            )
+            .unwrap();
         }
 
         let registry = PluginRegistry::default();
@@ -492,11 +546,16 @@ mod tests {
                 ..Default::default()
             },
             &registry,
-        ).await;
+        )
+        .await;
 
         // Only one should load; the other is a duplicate
         assert_eq!(store.count().await, 1);
-        assert!(regs.diagnostics.iter().any(|d| d.message.contains("duplicate")));
+        assert!(
+            regs.diagnostics
+                .iter()
+                .any(|d| d.message.contains("duplicate"))
+        );
     }
 
     #[test]
@@ -504,16 +563,25 @@ mod tests {
         let store = PluginStore::default();
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
-            store.insert("x", LoadedPlugin {
-                metadata: PluginMetadata { id: "x".into(), name: "X".into(), ..Default::default() },
-                source: "/tmp/x.wasm".into(),
-                origin: PluginOrigin::Extensions,
-                gateway_methods: vec!["x.ping".into()],
-                tool_names: vec!["x_tool".into()],
-                channel_ids: vec![],
-                service_ids: vec![],
-                http_paths: vec![],
-            }).await;
+            store
+                .insert(
+                    "x",
+                    LoadedPlugin {
+                        metadata: PluginMetadata {
+                            id: "x".into(),
+                            name: "X".into(),
+                            ..Default::default()
+                        },
+                        source: "/tmp/x.wasm".into(),
+                        origin: PluginOrigin::Extensions,
+                        gateway_methods: vec!["x.ping".into()],
+                        tool_names: vec!["x_tool".into()],
+                        channel_ids: vec![],
+                        service_ids: vec![],
+                        http_paths: vec![],
+                    },
+                )
+                .await;
 
             assert!(store.get("x").await.is_some());
             assert!(store.get_by_gateway_method("x.ping").await.is_some());

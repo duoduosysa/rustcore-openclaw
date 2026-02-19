@@ -2,9 +2,9 @@
 
 Rust rewrite of the OpenClaw Gateway core runtime, targeting minimal memory usage for embedded/低功耗设备 (Pi Zero 2 W, RK3588, etc.).
 
-## Status: Phase 14 Complete + 16 Refactors + Web Search (468 tests pass)
+## Status: Phase 14 Complete + 16 Refactors + Web Search + WASM Plugin System (508 tests pass)
 
-~14,100 行 Rust 代码，77 个源文件，468 个测试（350 unit + 118 integration）。所有模块已接入运行时。
+~16,000 行 Rust 代码，84 个源文件，508 个测试（390 unit + 118 integration）。所有模块已接入运行时。
 
 ### 核心数字
 
@@ -16,7 +16,8 @@ Rust rewrite of the OpenClaw Gateway core runtime, targeting minimal memory usag
 | **消息通道** | 10 个 | 2 个（Web + Telegram） | 20% |
 | **LLM 提供者** | 3+ | 3（OpenAI/阿里云、Anthropic、Ollama） | 100% |
 | **工具调用** | web_search + 20+ 工具 | web_search（博查 Bocha API） | ~5% |
-| **测试** | ~800+ | 468 | ~58% |
+| **WASM 插件** | 37 个 TS 扩展 （TS 版固化了 7 个通道 + 插件化了 37 个扩展。Rust 版目前固化了 2 个（Web + Telegram），插件化了 3 个（Matrix + Zalo + Voice Call）。）| 3 个 Rust WASM 插件（Matrix/Zalo/Voice Call） | 8% |
+| **测试** | ~800+ | 508 | ~63% |
 
 ### 已实现的 36 个 RPC 方法
 
@@ -55,7 +56,7 @@ Rust rewrite of the OpenClaw Gateway core runtime, targeting minimal memory usag
 | **Telegram** | 基础 Bot（long polling + 4 命令 + ChannelPlugin） | 40% |
 | **Memory** | SQLite FTS5 + 向量嵌入引擎 + MMR + 聊天自动召回 | 40% |
 | **Skills** | SKILL.md 解析 + /skills 列表 + prompt 注入 | 50% |
-| **Hooks / Plugins** | 启动时加载注册表（无实际触发逻辑） | 10% |
+| **Hooks / Plugins** | WASM 插件系统：WIT 接口 + discovery + loader + registry + 3 插件 | 40% |
 | **Auth Profiles** | 多 key 管理 + 冷却机制（集成进 ProviderRouter，未活跃轮换） | 20% |
 
 ### 完全未实现（0%）
@@ -194,11 +195,16 @@ cargo zigbuild --target aarch64-unknown-linux-gnu --release
 ## Test
 
 ```bash
-# 全部测试（468 个：350 unit + 118 integration）
+# 全部测试（508 个：390 unit + 118 integration）
 cargo test
 
-# 仅单元测试（350 个）
+# 仅单元测试（390 个，含 16 个插件框架测试）
 cargo test --bin openclaw-gateway
+
+# 插件 crate 测试（24 个）
+cd extensions/matrix && cargo test
+cd extensions/zalo && cargo test
+cd extensions/voice-call && cargo test
 
 # E2E 测试（需要运行中的 Ollama）
 OPENCLAW_E2E=1 cargo test --test step32_e2e_test
@@ -272,7 +278,7 @@ TypeScript 版 chat.send 有 **16 个步骤**（~2000 行），Rust 版 `dispatc
 | **cron** | 4,698 | ~700 | CRUD + 调度执行 + 递送 + reaper | CRUD（不实际执行） |
 | **security** | 2,100+ | ~300 | 沙箱 + 路径安全 + 审批流 | 白名单 + 审批请求/解决 |
 | **hooks** | 3,268 | ~100 | 多触发器 + 生命周期 | 启动加载（无触发） |
-| **plugins** | 5,990 | ~150 | HTTP 路由 + 依赖 + 发现 | 注册表骨架 |
+| **plugins** | 5,990 | ~1,800 | HTTP 路由 + 依赖 + 发现 | WIT 接口 + discovery + loader + registry + 3 WASM 插件 |
 | **CLI** | 25,000+ | 0 | 50+ 子命令 | 未实现 |
 | **TTS** | 1,500+ | 0 | 多 provider 语音合成 | 未实现 |
 | **browser** | 5,000+ | 0 | Playwright 自动化 | 未实现 |
@@ -292,7 +298,7 @@ Telegram:               40%
 回复管道:               65%  ← timestamp 注入 + web_search prompt
 Memory:                 40%
 Skills:                 50%
-Hooks/Plugins:          15%
+Hooks/Plugins:          40%  ← WASM 插件系统 + 3 插件
 节点/设备/TTS/CLI:       0%
 
 加权完整度 ≈ 58-63%
@@ -394,8 +400,12 @@ rustcore/src/
 │   └── manager.rs           # 🟡 记忆管理器
 ├── hooks/                   # 🟡 事件钩子
 │   └── loader.rs            # 🟡 HookRegistry（main.rs 启动时加载）
-├── plugins/                 # 🟡 插件框架
-│   └── registry.rs          # 🟡 PluginRegistry（main.rs 启动时初始化）
+├── plugins/                 # 🟡 WASM 插件框架（WASI Preview 2）
+│   ├── mod.rs               # 🟡 模块入口
+│   ├── types.rs             # 🟡 插件类型定义（11 structs: Metadata/Channel/Tool/Command/Provider 等）
+│   ├── registry.rs          # 🟡 PluginRegistry + PluginEntry（15 字段, 5 状态）
+│   ├── discovery.rs         # 🟡 插件发现（扫描 extensions/ + ~/.openclaw/extensions/）
+│   └── loader.rs            # 🟡 WASM 加载器（PluginStore + PluginRegistrations + load pipeline）
 │
 │ ── 🔵 扩展通道（不用 Telegram 可忽略）──────────────
 │
@@ -410,6 +420,23 @@ rustcore/src/
     ├── format.rs            # 🔵 Markdown → HTML 转换
     ├── parse.rs             # 🔵 消息解析 + 命令检测
     └── config.rs            # 🔵 Telegram 配置
+
+rustcore/wit/
+└── openclaw-plugin.wit      # 🟡 WIT 接口定义（插件↔宿主 ABI 契约）
+
+rustcore/extensions/          # 🔵 WASM 插件（独立 Rust crate）
+├── matrix/                   # 🔵 Matrix 通道插件（370 行, 6 tests）
+│   ├── Cargo.toml
+│   ├── openclaw.plugin.json
+│   └── src/lib.rs
+├── zalo/                     # 🔵 Zalo 通道插件（310 行, 6 tests）
+│   ├── Cargo.toml
+│   ├── openclaw.plugin.json
+│   └── src/lib.rs
+└── voice-call/               # 🔵 Voice Call 工具插件（590 行, 12 tests）
+    ├── Cargo.toml
+    ├── openclaw.plugin.json
+    └── src/lib.rs
 ```
 
 ### 模块统计
@@ -417,6 +444,62 @@ rustcore/src/
 | 类别 | 文件数 | 运行时状态 |
 |---|---|---|
 | 🟢 **核心** | 14 | 浏览器对话必须（含 dispatch + context + web_search） |
-| 🟡 **有用** | 54 | 全部已接入运行时（RPC/命令/启动初始化） |
-| 🔵 **扩展** | 9 | Telegram 通道（不用可忽略，但代码已实现 ChannelPlugin） |
-| **总计** | **77** | 含少量骨架代码（TTS/ReplyDispatcher） |
+| 🟡 **有用** | 58 | 全部已接入运行时（RPC/命令/启动初始化 + 插件框架） |
+| 🔵 **扩展** | 12 | Telegram + 3 个 WASM 插件（Matrix/Zalo/Voice Call） |
+| **总计** | **84** | 含少量骨架代码（TTS/ReplyDispatcher） |
+
+---
+
+## WASM 插件系统
+
+Rust 版插件系统使用 **WASI Preview 2** 标准，通过 `wasmtime` 加载 `.wasm` 组件。
+每个插件是一个独立的 Rust crate，编译为 WASM Component，运行在沙箱中。
+
+> 详细设计文档见 [`WASM-PLUGIN-SYSTEM.md`](WASM-PLUGIN-SYSTEM.md)
+
+### 架构
+
+```
+openclaw-gateway (宿主)
+  ├── discovery  → 扫描 extensions/*/*.wasm + openclaw.plugin.json
+  ├── loader     → wasmtime 加载 → 调 get_metadata() + register()
+  ├── registry   → 存储 channels/tools/hooks/methods/services
+  └── store      → 运行时按 method/channel/tool/path 查找插件实例
+       │
+       │  WIT 接口 (wit/openclaw-plugin.wit)
+       │  ├── host-api (宿主→插件): 日志/配置/注册/HTTP/发消息
+       │  └── plugin-exports (插件→宿主): metadata/register/handle_*
+       ▼
+  WASM 沙箱
+  ├── matrix.wasm       → Matrix 通道（DM/群组/线程, probe, webhook）
+  ├── zalo.wasm         → Zalo 通道（Bot API, webhook 签名验证）
+  └── voice-call.wasm   → 语音通话（Twilio/Telnyx/Mock, 6 RPC + tool）
+```
+
+### 已实现的 3 个插件
+
+| 插件 | 类型 | Gateway 方法 | Agent 工具 | HTTP 处理 | 测试 |
+|------|------|-------------|-----------|----------|------|
+| **Matrix** | channel | `matrix.probe` `matrix.status` | — | `/matrix/webhook` | 6 |
+| **Zalo** | channel | `zalo.send` `zalo.status` | — | `/zalo/webhook` | 6 |
+| **Voice Call** | tool | 6 个 `voicecall.*` | `voice_call` | `/voice-call/webhook` | 12 |
+
+### 插件测试
+
+```bash
+# 宿主侧插件框架测试（16 个）
+cargo test --bin openclaw-gateway plugins
+
+# 各插件单独测试
+cd extensions/matrix && cargo test      # 6 tests
+cd extensions/zalo && cargo test        # 6 tests
+cd extensions/voice-call && cargo test  # 12 tests
+```
+
+### 当前状态
+
+- ✅ WIT 接口定义（`wit/openclaw-plugin.wit`）
+- ✅ 宿主侧：types + registry + discovery + loader（16 tests）
+- ✅ 3 个插件 crate 完整实现 + 测试（24 tests）
+- ⏳ 待添加 `wasmtime` 依赖，替换 stub 为真正的 WASM 实例化
+- ⏳ 待添加 `wit-bindgen`，替换插件中的 `mod host` stub 为 WIT 生成的绑定

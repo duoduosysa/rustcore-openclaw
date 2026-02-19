@@ -1,0 +1,7 @@
+{
+  "id": "voice-call",
+  "name": "Voice Call",
+  "version": "0.1.0",
+  "description": "Voice-call plugin with Telnyx/Twilio/Plivo providers (WASM Component)",
+  "kind": "tool"
+}

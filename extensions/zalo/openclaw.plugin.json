@@ -1,0 +1,7 @@
+{
+  "id": "zalo",
+  "name": "Zalo",
+  "version": "0.1.0",
+  "description": "Zalo channel plugin (Bot API, WASM Component)",
+  "kind": "channel"
+}

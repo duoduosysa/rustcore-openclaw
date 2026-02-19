@@ -1,0 +1,7 @@
+{
+  "id": "matrix",
+  "name": "Matrix",
+  "version": "0.1.0",
+  "description": "Matrix channel plugin (matrix-sdk, WASM Component)",
+  "kind": "channel"
+}
