@@ -19,10 +19,22 @@ pub fn resolve_state_dir() -> PathBuf {
 }
 
 /// Resolve the config file path.
-/// Respects OPENCLAW_CONFIG_PATH env override, otherwise uses ~/.openclaw/config.json5.
+/// Priority:
+/// 1. OPENCLAW_CONFIG_PATH env override
+/// 2. exe 同目录下的 config.json5（方便用户修改）
+/// 3. ~/.openclaw/config.json5（默认）
 pub fn resolve_config_path() -> PathBuf {
     if let Ok(path) = std::env::var("OPENCLAW_CONFIG_PATH") {
         return PathBuf::from(path);
+    }
+    // Check exe directory first — convenient for portable/single-folder deployments
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            let local_config = exe_dir.join(CONFIG_FILE_NAME);
+            if local_config.exists() {
+                return local_config;
+            }
+        }
     }
     resolve_state_dir().join(CONFIG_FILE_NAME)
 }

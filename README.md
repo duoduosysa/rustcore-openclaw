@@ -103,10 +103,158 @@ Rust rewrite of the OpenClaw Gateway core runtime, targeting minimal memory usag
 
 ### 尚未实现
 
-- **`GET /` 控制台 UI 升级为完整 SPA** — 仍是内嵌简易 HTML（TS 版为完整 SPA dist）
 - **34 个插件通道按需移植** — 仍是 3 个 WASM stub（Matrix/Zalo/Voice Call）
-- CLI 工具（50+ 子命令）
+- CLI 薄壳（见下方 CLI 章节）
 - 媒体理解、日志流、Web 登录
+
+---
+
+## 控制台 UI
+
+使用官方 TS 版 Lit+Vite SPA 编译后的静态文件，通过 `rust-embed` 嵌入到 Rust 二进制中。
+
+**工作原理：**
+- `ui-dist/` 目录存放编译后的 SPA 产物（index.html、CSS、JS、favicon 等）
+- `rust-embed` 在编译时将所有文件作为字节数组打包进 exe
+- `embedded_ui.rs` 提供 HTTP handler，自动检测 MIME 类型，带缓存头
+- 最终 exe 是**单文件分发**，不需要外部静态文件
+
+**更新 UI：**
+```powershell
+# 1. 在 TS 项目的 ui/ 目录构建
+cd ui && npm install && npm run build
+
+# 2. 复制到 Rust 项目
+Remove-Item -Recurse -Force rustcore/ui-dist
+Copy-Item dist/control-ui rustcore/ui-dist -Recurse
+
+# 3. 重新编译 Rust（rust-embed 自动嵌入新文件）
+cd rustcore && cargo build --release
+```
+
+**相关文件：**
+- `src/embedded_ui.rs` — rust-embed 嵌入 + axum handler
+- `ui-dist/` — SPA 编译产物（不提交到 git，构建时生成）
+
+---
+
+## CLI 薄壳（规划）
+
+Rust 版 CLI 设计为 **Gateway 的管理工具**，不复制 TS 版 `--local` 嵌入式模式。所有 AI 调用走 Gateway RPC。
+
+**架构：** 一个 exe，通过子命令区分模式：
+
+```
+openclaw-gateway.exe                        → 默认启动 Gateway 服务（双击/无参数）
+openclaw-gateway.exe gateway run            → 显式启动 Gateway
+openclaw-gateway.exe config get <key>       → 读配置
+openclaw-gateway.exe config set <key> <val> → 写配置
+openclaw-gateway.exe status                 → 查 Gateway 状态（RPC）
+openclaw-gateway.exe agent -m "hello"       → 发消息（RPC）
+openclaw-gateway.exe setup                  → 初始化配置文件
+```
+
+**命令分类：**
+
+| 类型 | 说明 | 实现方式 |
+|---|---|---|
+| **RPC 命令** | 通过 HTTP/WS 调 Gateway API | 构造 JSON → 发请求 → 格式化输出 |
+| **本地命令** | 不依赖 Gateway 运行 | 直接读写 `~/.openclaw/` 文件 |
+
+### TS 版完整 CLI 命令清单（50+ 子命令）
+
+以下为 TS 版全部 CLI 命令，按类型分组标注 Rust 版实现优先级：
+
+#### 核心命令（coreEntries）
+
+| 命令 | 描述 | 类型 | 优先级 |
+|---|---|---|---|
+| `setup` | 初始化 ~/.openclaw 配置和 agent 工作区 | 本地 | 🔴 高 |
+| `onboard` | 交互式引导向导 | 本地 | 🟡 中 |
+| `configure` | 交互式配置向导（凭证、通道、网关） | 本地 | 🟡 中 |
+| `config` | config get/set/unset（非交互） | 本地 | 🔴 高 |
+| `doctor` | 健康检查 + 修复 | 本地+RPC | 🟡 中 |
+| `dashboard` | 打开控制台 UI | 本地 | 🟢 低 |
+| `reset` | 重置本地配置/状态 | 本地 | 🟡 中 |
+| `uninstall` | 卸载网关服务 + 本地数据 | 本地 | 🟢 低 |
+| `message` | 发送/读取/管理消息（12 个子命令） | RPC | 🟡 中 |
+| `memory` | 搜索和重建索引 | RPC | 🟢 低 |
+| `agent` | 执行一次 agent 对话 | RPC | 🔴 高 |
+| `agents` | 管理 agent（list/add/delete/set-identity） | RPC | 🔴 高 |
+| `status` | 通道健康 + 会话摘要 | RPC | 🔴 高 |
+| `health` | 获取 Gateway 运行状态 | RPC | 🔴 高 |
+| `sessions` | 列出会话 | RPC | 🔴 高 |
+| `browser` | 管理内置浏览器 | 本地 | 🟢 低 |
+
+#### 子 CLI 命令（subCliEntries）
+
+| 命令 | 描述 | 类型 | 优先级 |
+|---|---|---|---|
+| `gateway` | 运行/检查/查询 Gateway | 本地+RPC | 🔴 高 |
+| `daemon` | Gateway 系统服务管理（legacy） | 本地 | 🟢 低 |
+| `logs` | 通过 RPC 查看 Gateway 日志 | RPC | 🟡 中 |
+| `system` | 系统事件、心跳、presence | RPC | 🟡 中 |
+| `models` | 发现/扫描/配置模型 | RPC | 🟡 中 |
+| `approvals` | exec 审批管理 | RPC | 🟡 中 |
+| `nodes` | Gateway 节点配对与管理 | RPC | 🟡 中 |
+| `devices` | 设备配对 + token 管理 | RPC | 🟡 中 |
+| `node` | 运行无头节点宿主服务 | 本地 | 🟢 低 |
+| `sandbox` | 管理沙箱容器 | 本地 | 🟢 低 |
+| `tui` | 终端 UI（连接 Gateway） | RPC | 🟢 低 |
+| `cron` | Cron 定时任务管理 | RPC | 🟡 中 |
+| `dns` | DNS 辅助（Tailscale + CoreDNS） | 本地 | 🟢 低 |
+| `docs` | 搜索在线文档 | 本地 | 🟢 低 |
+| `hooks` | 管理 agent hooks | RPC | 🟡 中 |
+| `webhooks` | Webhook 辅助 | RPC | 🟢 低 |
+| `qr` | iOS 配对二维码 | 本地 | 🟢 低 |
+| `acp` | Agent Control Protocol 工具 | RPC | 🟢 低 |
+| `pairing` | 安全 DM 配对 | RPC | 🟡 中 |
+| `plugins` | 管理插件和扩展 | RPC+本地 | 🟡 中 |
+| `channels` | 管理聊天通道 | RPC | 🟡 中 |
+| `directory` | 联系人/群组 ID 查询 | RPC | 🟢 低 |
+| `security` | 安全工具和配置审计 | 本地 | 🟢 低 |
+| `skills` | 列出/检查可用技能 | RPC | 🟡 中 |
+| `update` | 更新 OpenClaw | 本地 | 🟢 低 |
+| `completion` | 生成 shell 补全脚本 | 本地 | 🟢 低 |
+
+#### message 子命令（12 个）
+
+| 子命令 | 描述 |
+|---|---|
+| `message send` | 发送文本/媒体消息 |
+| `message broadcast` | 广播消息到多个目标 |
+| `message poll` | 创建投票（Discord） |
+| `message react` / `unreact` | 添加/移除消息反应 |
+| `message read` / `edit` / `delete` | 读取/编辑/删除消息 |
+| `message pin` / `unpin` | 置顶/取消置顶 |
+| `message permissions` | 查询通道权限 |
+| `message search` | 搜索消息 |
+| `message thread` | 线程管理 |
+| `message emoji` / `sticker` | Emoji/贴纸管理 |
+| `message discord-admin` | Discord 管理操作 |
+
+### Rust CLI 实现计划
+
+**第一批（~2000 行，覆盖日常使用）：**
+- `gateway run` — 启动 Gateway（现有 main.rs 逻辑）
+- `setup` — 生成初始 `~/.openclaw/config.json5`
+- `config get/set` — 读写配置
+- `status` / `health` — 查询 Gateway 状态
+- `agent -m "..."` — 发送消息（RPC）
+- `sessions` — 列出会话
+
+**第二批（按需添加）：**
+- `agents list/add/delete`
+- `channels status`
+- `models list`
+- `logs`
+- `cron list/add/remove`
+
+**不计划实现（TS 历史遗留）：**
+- `agent --local` 嵌入式模式
+- 交互式终端向导（onboard/configure 的 TUI 部分）
+- `daemon` 旧版别名
+- `clawbot` 旧版别名
 
 ---
 

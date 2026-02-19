@@ -1,0 +1,26 @@
+{
+    gateway: {
+        port: 18789,
+        auth: { mode: "token", token: "test" },
+    },
+    agents: {
+        defaults: {
+            model: "openai/qwen3-max-2026-01-23",
+        },
+    },
+    llm: {
+        openai: {
+            apiKey: "sk-密钥",
+            baseUrl: "https://coding.dashscope.aliyuncs.com/v1",
+        },
+    },
+
+    tools: {
+        webSearch: {
+            apiKey: "sk-密钥",
+            // baseUrl: "https://api.bochaai.com",  // 默认值，不用改
+            // count: 5,  // 默认返回5条结果
+        },
+    },
+
+}

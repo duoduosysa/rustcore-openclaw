@@ -73,7 +73,7 @@ pub fn create_router(state: ServerState) -> Router {
     );
 
     Router::new()
-        .route("/", get(crate::embedded_ui::spa_index_handler))
+        .route("/", get(root_handler))
         .route("/health", get(health_handler))
         .route("/ws", get(ws_upgrade_handler))
         .route("/hooks/{name}", post(hooks_handler))
@@ -89,12 +89,19 @@ pub fn create_router(state: ServerState) -> Router {
         .with_state(state)
 }
 
+/// Serve the embedded SPA index.html for the root path.
+async fn root_handler() -> impl IntoResponse {
+    crate::embedded_ui::spa_index_handler().await
+}
+
 /// WebSocket upgrade handler.
 /// Matches TypeScript `attachGatewayUpgradeHandler` in `src/gateway/server-http.ts`.
 async fn ws_upgrade_handler(
     ws: WebSocketUpgrade,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     State(state): State<ServerState>,
 ) -> impl IntoResponse {
+    let client_ip = addr.ip().to_string();
     ws.on_upgrade(move |socket| {
         handle_ws_connection(
             socket,
@@ -114,7 +121,7 @@ async fn ws_upgrade_handler(
             state.plugin_registry,
             state.channel_manager,
             state.presence,
-            None,
+            Some(client_ip),
         )
     })
 }
@@ -414,10 +421,13 @@ pub async fn start_http_server(config: OpenClawConfig) -> Result<(), GatewayErro
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     };
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal)
-        .await
-        .map_err(|e| GatewayError::Internal(format!("server error: {e}")))?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal)
+    .await
+    .map_err(|e| GatewayError::Internal(format!("server error: {e}")))?;
 
     log.info("server stopped");
     Ok(())
