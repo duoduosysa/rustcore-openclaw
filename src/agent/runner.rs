@@ -228,11 +228,13 @@ mod tests {
                     let _ = tx.send(ChatDelta {
                         content: ch.to_string(),
                         done: false,
+                        tool_calls: vec![],
                     });
                 }
                 let _ = tx.send(ChatDelta {
                     content: String::new(),
                     done: true,
+                    tool_calls: vec![],
                 });
                 Ok(())
             })

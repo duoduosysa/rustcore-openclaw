@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use crate::llm::provider::{ChatDelta, ChatMessage, ChatOptions, ChatResponse, ChatRole, LlmError, LlmProvider};
+use crate::llm::provider::{
+    ChatDelta, ChatMessage, ChatOptions, ChatResponse, ChatRole, LlmError, LlmProvider,
+};
 
 /// Ollama HTTP API base URL default.
 const DEFAULT_OLLAMA_URL: &str = "http://127.0.0.1:11434";
@@ -16,7 +18,10 @@ pub struct OllamaProvider {
 impl OllamaProvider {
     pub fn new(base_url: Option<&str>) -> Self {
         Self {
-            base_url: base_url.unwrap_or(DEFAULT_OLLAMA_URL).trim_end_matches('/').to_string(),
+            base_url: base_url
+                .unwrap_or(DEFAULT_OLLAMA_URL)
+                .trim_end_matches('/')
+                .to_string(),
             client: reqwest::Client::new(),
         }
     }
@@ -78,7 +83,9 @@ impl LlmProvider for OllamaProvider {
         &self,
         messages: Vec<ChatMessage>,
         opts: ChatOptions,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ChatResponse, LlmError>> + Send + '_>> {
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<ChatResponse, LlmError>> + Send + '_>,
+    > {
         Box::pin(async move {
             let url = format!("{}/api/chat", self.base_url);
             let body = OllamaChatRequest {
@@ -87,10 +94,16 @@ impl LlmProvider for OllamaProvider {
                 stream: false,
             };
 
-            let resp = self.client.post(&url).json(&body).send().await.map_err(|e| LlmError {
-                message: format!("ollama request failed: {e}"),
-                retryable: true,
-            })?;
+            let resp = self
+                .client
+                .post(&url)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| LlmError {
+                    message: format!("ollama request failed: {e}"),
+                    retryable: true,
+                })?;
 
             if !resp.status().is_success() {
                 let status = resp.status();
@@ -118,7 +131,8 @@ impl LlmProvider for OllamaProvider {
         messages: Vec<ChatMessage>,
         opts: ChatOptions,
         tx: mpsc::UnboundedSender<ChatDelta>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), LlmError>> + Send + '_>> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), LlmError>> + Send + '_>>
+    {
         Box::pin(async move {
             let url = format!("{}/api/chat", self.base_url);
             let body = OllamaChatRequest {
@@ -127,10 +141,16 @@ impl LlmProvider for OllamaProvider {
                 stream: true,
             };
 
-            let resp = self.client.post(&url).json(&body).send().await.map_err(|e| LlmError {
-                message: format!("ollama stream request failed: {e}"),
-                retryable: true,
-            })?;
+            let resp = self
+                .client
+                .post(&url)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| LlmError {
+                    message: format!("ollama stream request failed: {e}"),
+                    retryable: true,
+                })?;
 
             if !resp.status().is_success() {
                 let status = resp.status();
@@ -168,7 +188,11 @@ impl LlmProvider for OllamaProvider {
                         let done = chunk.done.unwrap_or(false);
 
                         if !content.is_empty() || done {
-                            let _ = tx.send(ChatDelta { content, done });
+                            let _ = tx.send(ChatDelta {
+                                content,
+                                done,
+                                tool_calls: vec![],
+                            });
                         }
 
                         if done {
@@ -182,6 +206,7 @@ impl LlmProvider for OllamaProvider {
             let _ = tx.send(ChatDelta {
                 content: String::new(),
                 done: true,
+                tool_calls: vec![],
             });
 
             Ok(())
@@ -214,8 +239,14 @@ mod tests {
     #[test]
     fn to_ollama_messages_conversion() {
         let msgs = vec![
-            ChatMessage { role: ChatRole::System, content: "You are helpful.".to_string() },
-            ChatMessage { role: ChatRole::User, content: "Hello".to_string() },
+            ChatMessage {
+                role: ChatRole::System,
+                content: "You are helpful.".to_string(),
+            },
+            ChatMessage {
+                role: ChatRole::User,
+                content: "Hello".to_string(),
+            },
         ];
         let converted = to_ollama_messages(&msgs);
         assert_eq!(converted.len(), 2);

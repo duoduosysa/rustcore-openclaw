@@ -23,6 +23,17 @@ pub struct ChatOptions {
     pub model: String,
     pub temperature: Option<f32>,
     pub max_tokens: Option<u32>,
+    /// Tool/function definitions for function calling (OpenAI format).
+    pub tools: Option<Vec<serde_json::Value>>,
+}
+
+/// A streaming tool call delta (accumulated across chunks).
+#[derive(Debug, Clone, Default)]
+pub struct ToolCallDelta {
+    pub index: usize,
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
 }
 
 /// A streaming delta from the LLM.
@@ -30,6 +41,8 @@ pub struct ChatOptions {
 pub struct ChatDelta {
     pub content: String,
     pub done: bool,
+    /// Tool calls detected in this delta (OpenAI streaming format).
+    pub tool_calls: Vec<ToolCallDelta>,
 }
 
 /// Complete (non-streaming) chat response.
@@ -65,7 +78,9 @@ pub trait LlmProvider: Send + Sync {
         &self,
         messages: Vec<ChatMessage>,
         opts: ChatOptions,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ChatResponse, LlmError>> + Send + '_>>;
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<ChatResponse, LlmError>> + Send + '_>,
+    >;
 
     /// Send a streaming chat completion request.
     /// Deltas are sent through the provided channel.
@@ -83,9 +98,15 @@ mod tests {
 
     #[test]
     fn chat_role_serde() {
-        assert_eq!(serde_json::to_string(&ChatRole::System).unwrap(), "\"system\"");
+        assert_eq!(
+            serde_json::to_string(&ChatRole::System).unwrap(),
+            "\"system\""
+        );
         assert_eq!(serde_json::to_string(&ChatRole::User).unwrap(), "\"user\"");
-        assert_eq!(serde_json::to_string(&ChatRole::Assistant).unwrap(), "\"assistant\"");
+        assert_eq!(
+            serde_json::to_string(&ChatRole::Assistant).unwrap(),
+            "\"assistant\""
+        );
 
         let parsed: ChatRole = serde_json::from_str("\"user\"").unwrap();
         assert_eq!(parsed, ChatRole::User);

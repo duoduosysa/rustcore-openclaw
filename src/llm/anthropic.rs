@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use crate::llm::provider::{ChatDelta, ChatMessage, ChatOptions, ChatResponse, ChatRole, LlmError, LlmProvider};
+use crate::llm::provider::{
+    ChatDelta, ChatMessage, ChatOptions, ChatResponse, ChatRole, LlmError, LlmProvider,
+};
 
 const DEFAULT_ANTHROPIC_URL: &str = "https://api.anthropic.com";
 const ANTHROPIC_API_VERSION: &str = "2023-06-01";
@@ -16,7 +18,10 @@ pub struct AnthropicProvider {
 impl AnthropicProvider {
     pub fn new(api_key: &str, base_url: Option<&str>) -> Self {
         Self {
-            base_url: base_url.unwrap_or(DEFAULT_ANTHROPIC_URL).trim_end_matches('/').to_string(),
+            base_url: base_url
+                .unwrap_or(DEFAULT_ANTHROPIC_URL)
+                .trim_end_matches('/')
+                .to_string(),
             api_key: api_key.to_string(),
             client: reqwest::Client::new(),
         }
@@ -72,10 +77,16 @@ fn split_system_messages(messages: &[ChatMessage]) -> (Option<String>, Vec<Anthr
                 system = Some(m.content.clone());
             }
             ChatRole::User => {
-                msgs.push(AnthropicMessage { role: "user".to_string(), content: m.content.clone() });
+                msgs.push(AnthropicMessage {
+                    role: "user".to_string(),
+                    content: m.content.clone(),
+                });
             }
             ChatRole::Assistant => {
-                msgs.push(AnthropicMessage { role: "assistant".to_string(), content: m.content.clone() });
+                msgs.push(AnthropicMessage {
+                    role: "assistant".to_string(),
+                    content: m.content.clone(),
+                });
             }
         }
     }
@@ -84,13 +95,17 @@ fn split_system_messages(messages: &[ChatMessage]) -> (Option<String>, Vec<Anthr
 }
 
 impl LlmProvider for AnthropicProvider {
-    fn name(&self) -> &str { "anthropic" }
+    fn name(&self) -> &str {
+        "anthropic"
+    }
 
     fn chat(
         &self,
         messages: Vec<ChatMessage>,
         opts: ChatOptions,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ChatResponse, LlmError>> + Send + '_>> {
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<ChatResponse, LlmError>> + Send + '_>,
+    > {
         Box::pin(async move {
             let url = format!("{}/v1/messages", self.base_url);
             let (system, msgs) = split_system_messages(&messages);
@@ -102,13 +117,19 @@ impl LlmProvider for AnthropicProvider {
                 stream: false,
             };
 
-            let resp = self.client.post(&url)
+            let resp = self
+                .client
+                .post(&url)
                 .header("x-api-key", &self.api_key)
                 .header("anthropic-version", ANTHROPIC_API_VERSION)
                 .header("content-type", "application/json")
                 .json(&body)
-                .send().await
-                .map_err(|e| LlmError { message: format!("anthropic request failed: {e}"), retryable: true })?;
+                .send()
+                .await
+                .map_err(|e| LlmError {
+                    message: format!("anthropic request failed: {e}"),
+                    retryable: true,
+                })?;
 
             if !resp.status().is_success() {
                 let status = resp.status();
@@ -119,14 +140,20 @@ impl LlmProvider for AnthropicProvider {
                 });
             }
 
-            let data: AnthropicResponse = resp.json().await
-                .map_err(|e| LlmError { message: format!("anthropic parse error: {e}"), retryable: false })?;
+            let data: AnthropicResponse = resp.json().await.map_err(|e| LlmError {
+                message: format!("anthropic parse error: {e}"),
+                retryable: false,
+            })?;
 
-            let content = data.content
+            let content = data
+                .content
                 .and_then(|c| c.into_iter().find_map(|block| block.text))
                 .unwrap_or_default();
 
-            Ok(ChatResponse { content, model: data.model.unwrap_or(opts.model) })
+            Ok(ChatResponse {
+                content,
+                model: data.model.unwrap_or(opts.model),
+            })
         })
     }
 
@@ -135,7 +162,8 @@ impl LlmProvider for AnthropicProvider {
         messages: Vec<ChatMessage>,
         opts: ChatOptions,
         tx: mpsc::UnboundedSender<ChatDelta>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), LlmError>> + Send + '_>> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), LlmError>> + Send + '_>>
+    {
         Box::pin(async move {
             let url = format!("{}/v1/messages", self.base_url);
             let (system, msgs) = split_system_messages(&messages);
@@ -147,13 +175,19 @@ impl LlmProvider for AnthropicProvider {
                 stream: true,
             };
 
-            let resp = self.client.post(&url)
+            let resp = self
+                .client
+                .post(&url)
                 .header("x-api-key", &self.api_key)
                 .header("anthropic-version", ANTHROPIC_API_VERSION)
                 .header("content-type", "application/json")
                 .json(&body)
-                .send().await
-                .map_err(|e| LlmError { message: format!("anthropic stream failed: {e}"), retryable: true })?;
+                .send()
+                .await
+                .map_err(|e| LlmError {
+                    message: format!("anthropic stream failed: {e}"),
+                    retryable: true,
+                })?;
 
             if !resp.status().is_success() {
                 let status = resp.status();
@@ -170,7 +204,8 @@ impl LlmProvider for AnthropicProvider {
 
             while let Some(chunk) = stream.next().await {
                 let bytes = chunk.map_err(|e| LlmError {
-                    message: format!("anthropic stream read error: {e}"), retryable: false,
+                    message: format!("anthropic stream read error: {e}"),
+                    retryable: false,
                 })?;
                 buffer.push_str(&String::from_utf8_lossy(&bytes));
 
@@ -179,7 +214,9 @@ impl LlmProvider for AnthropicProvider {
                     buffer = buffer[newline_pos + 1..].to_string();
 
                     let line = line.trim();
-                    if line.is_empty() || !line.starts_with("data: ") { continue; }
+                    if line.is_empty() || !line.starts_with("data: ") {
+                        continue;
+                    }
 
                     let data = &line[6..];
                     if let Ok(event) = serde_json::from_str::<AnthropicStreamEvent>(data) {
@@ -187,11 +224,19 @@ impl LlmProvider for AnthropicProvider {
                             Some("content_block_delta") => {
                                 let text = event.delta.and_then(|d| d.text).unwrap_or_default();
                                 if !text.is_empty() {
-                                    let _ = tx.send(ChatDelta { content: text, done: false });
+                                    let _ = tx.send(ChatDelta {
+                                        content: text,
+                                        done: false,
+                                        tool_calls: vec![],
+                                    });
                                 }
                             }
                             Some("message_stop") => {
-                                let _ = tx.send(ChatDelta { content: String::new(), done: true });
+                                let _ = tx.send(ChatDelta {
+                                    content: String::new(),
+                                    done: true,
+                                    tool_calls: vec![],
+                                });
                                 return Ok(());
                             }
                             _ => {}
@@ -200,7 +245,11 @@ impl LlmProvider for AnthropicProvider {
                 }
             }
 
-            let _ = tx.send(ChatDelta { content: String::new(), done: true });
+            let _ = tx.send(ChatDelta {
+                content: String::new(),
+                done: true,
+                tool_calls: vec![],
+            });
             Ok(())
         })
     }
@@ -225,9 +274,18 @@ mod tests {
     #[test]
     fn split_system_messages_works() {
         let msgs = vec![
-            ChatMessage { role: ChatRole::System, content: "Be concise".to_string() },
-            ChatMessage { role: ChatRole::User, content: "Hi".to_string() },
-            ChatMessage { role: ChatRole::Assistant, content: "Hello!".to_string() },
+            ChatMessage {
+                role: ChatRole::System,
+                content: "Be concise".to_string(),
+            },
+            ChatMessage {
+                role: ChatRole::User,
+                content: "Hi".to_string(),
+            },
+            ChatMessage {
+                role: ChatRole::Assistant,
+                content: "Hello!".to_string(),
+            },
         ];
         let (system, converted) = split_system_messages(&msgs);
         assert_eq!(system.unwrap(), "Be concise");

@@ -276,6 +276,7 @@ mod tests {
                 let _ = tx.send(ChatDelta {
                     content: "ok".into(),
                     done: true,
+                    tool_calls: vec![],
                 });
                 Ok(())
             })

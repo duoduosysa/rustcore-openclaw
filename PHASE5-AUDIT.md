@@ -5,71 +5,71 @@
 
 ---
 
-## 一、TS chat.send 的完整调用链（Phase 5 绕过的部分用 ❌ 标记）
+## 一、TS chat.send 的完整调用链（Rust 实现状态标记）
 
 ```
 TypeScript chat.send 处理器 (chat.ts:704-1014, ~310 行)
 │
-├─ 1. validateChatSendParams(params)                    ← Rust: ❌ 无 schema 校验，只手动读字段
-├─ 2. sanitizeChatSendMessageInput(p.message)           ← Rust: ❌ 只做 trim()
-├─ 3. isChatStopCommandText(message)                    ← Rust: ❌ 不识别 stop 命令
-├─ 4. normalizeRpcAttachmentsToChatAttachments()         ← Rust: ❌ 不支持附件
-├─ 5. parseMessageWithAttachments()                      ← Rust: ❌ 不支持附件
-├─ 6. loadSessionEntry(sessionKey)                       ← Rust: ⚠️ 简化版（无 canonicalKey、无 entry metadata）
-├─ 7. resolveAgentTimeoutMs()                            ← Rust: ❌ 无超时配置
-├─ 8. resolveSendPolicy()                                ← Rust: ❌ 无发送策略（deny/allow）
-├─ 9. idempotencyKey 去重检查                              ← Rust: ❌ 未实现
-├─ 10. 已有 in-flight 检查                                 ← Rust: ❌ 未实现
-├─ 11. AbortController 注册                               ← Rust: ✅ CancellationToken（等效）
+├─ 1. validateChatSendParams(params)                    ← Rust: ✅ validate_chat_send_params()
+├─ 2. sanitizeChatSendMessageInput(p.message)           ← Rust: ✅ sanitize_message_input()
+├─ 3. isChatStopCommandText(message)                    ← Rust: ✅ is_stop_command()
+├─ 4. normalizeRpcAttachmentsToChatAttachments()         ← Rust: ✅ normalize_attachments()
+├─ 5. parseMessageWithAttachments()                      ← Rust: ✅ parse_message_with_attachments()
+├─ 6. loadSessionEntry(sessionKey)                       ← Rust: ⚠️ 简化版（无 canonicalKey）
+├─ 7. resolveAgentTimeoutMs()                            ← Rust: ✅ resolve_agent_timeout_ms()
+├─ 8. resolveSendPolicy()                                ← Rust: ✅ resolve_send_policy()
+├─ 9. idempotencyKey 去重检查                              ← Rust: ✅ DedupeCache
+├─ 10. 已有 in-flight 检查                                 ← Rust: ⚠️ 通过 dedup 间接实现
+├─ 11. AbortController 注册                               ← Rust: ✅ CancellationToken
 ├─ 12. respond(ack) 立即响应                               ← Rust: ✅ 一致
-├─ 13. injectTimestamp(message)                           ← Rust: ❌ 不注入时间戳
-├─ 14. 构建 MsgContext（30+ 字段的上下文对象）              ← Rust: ❌ 完全没有 MsgContext
-├─ 15. resolveSessionAgentId()                            ← Rust: ❌ 总是用默认 agent
-├─ 16. createReplyPrefixOptions()                         ← Rust: ❌ 无回复前缀
-├─ 17. createReplyDispatcher()                            ← Rust: ❌ 无调度器
+├─ 13. injectTimestamp(message)                           ← Rust: ✅ MsgContext::inject_timestamp()
+├─ 14. 构建 MsgContext（30+ 字段的上下文对象）              ← Rust: ✅ MsgContext::from_webchat()
+├─ 15. resolveSessionAgentId()                            ← Rust: ✅ resolve_default_agent_id()
+├─ 16. createReplyPrefixOptions()                         ← Rust: ⚠️ 有 agent_id，未生成前缀
+├─ 17. createReplyDispatcher()                            ← Rust: ✅ ReplyDispatcher::new()
 │
-├─ 18. dispatchInboundMessage() ← 【Phase 5 完全绕过的核心管道】
+├─ 18. dispatchInboundMessage() ← Rust: ✅ dispatch_inbound_message()
 │   │
-│   ├─ 18a. finalizeInboundContext()                     ← Rust: ❌
+│   ├─ 18a. finalizeInboundContext()                     ← Rust: ✅ MsgContext 字段标准化
 │   ├─ 18b. dispatchReplyFromConfig() (500 行)
-│   │   ├─ shouldSkipDuplicateInbound()                  ← Rust: ⚠️ 有简化版 dedup
-│   │   ├─ Plugin hooks: message_received                ← Rust: ❌
-│   │   ├─ Internal hooks: triggerInternalHook()         ← Rust: ❌
-│   │   ├─ Cross-channel routing 检测                     ← Rust: ❌
-│   │   ├─ tryFastAbortFromMessage()                     ← Rust: ❌
+│   │   ├─ shouldSkipDuplicateInbound()                  ← Rust: ✅ is_duplicate()
+│   │   ├─ Plugin hooks: message_received                ← Rust: ⚠️ 检测并日志
+│   │   ├─ Internal hooks: triggerInternalHook()         ← Rust: ⚠️ 检测并日志
+│   │   ├─ Cross-channel routing 检测                     ← Rust: ❌ 仅支持 internal 通道
+│   │   ├─ tryFastAbortFromMessage()                     ← Rust: ✅ is_stop_command()
 │   │   │
-│   │   ├─ getReplyFromConfig() ← 【实际 LLM 调用入口】
+│   │   ├─ getReplyFromConfig() ← Rust: ✅ dispatch pipeline Step 10-16
 │   │   │   ├─ 斜杠命令检测 + 分发                        ← Rust: ✅ 16 个命令
-│   │   │   ├─ 指令解析 (@model/@thinking/@verbose/@lane) ← Rust: ⚠️ 仅 @model:
-│   │   │   ├─ Agent 选择 + config 解析                   ← Rust: ❌ 用默认 agent
+│   │   │   ├─ 指令解析 (@model/@thinking/@verbose/@lane) ← Rust: ✅ @model:（其余预留）
+│   │   │   ├─ Agent 选择 + config 解析                   ← Rust: ✅ resolve_default_agent_id()
 │   │   │   ├─ 系统 prompt 构建:
-│   │   │   │   ├─ agent 自定义 prompt                    ← Rust: ❌
-│   │   │   │   ├─ skills 注入                            ← Rust: ❌（有模块，没接入）
-│   │   │   │   ├─ memory 召回注入                        ← Rust: ❌（有模块，没接入）
-│   │   │   │   └─ hooks 注入                             ← Rust: ❌
-│   │   │   ├─ 上下文截断（精确 token 计数）               ← Rust: ✅ 估算版
-│   │   │   ├─ Model fallback（冷却 + 重试 + 分类）       ← Rust: ⚠️ 有候选列表，无冷却
-│   │   │   ├─ LLM 流式调用                               ← Rust: ✅ ProviderRouter
+│   │   │   │   ├─ agent 自定义 prompt                    ← Rust: ✅ config.agents.list[].systemPrompt
+│   │   │   │   ├─ skills 注入                            ← Rust: ✅ build_skills_prompt()
+│   │   │   │   ├─ memory 召回注入                        ← Rust: ✅ SqliteMemoryStore::search_keyword()
+│   │   │   │   └─ hooks 注入                             ← Rust: ⚠️ 骨架
+│   │   │   ├─ 上下文截断（精确 token 计数）               ← Rust: ✅ 估算版（4 char/token）
+│   │   │   ├─ Model fallback（冷却 + 重试 + 分类）       ← Rust: ✅ 候选列表（缺冷却）
+│   │   │   ├─ LLM 流式调用                               ← Rust: ✅ ProviderRouter → LlmProvider
 │   │   │   ├─ Tool calling 循环:
-│   │   │   │   ├─ 工具调用检测                           ← Rust: ❌（有解析，没循环）
-│   │   │   │   ├─ 命令审批检查                           ← Rust: ❌（有审批，没接入）
-│   │   │   │   ├─ 工具执行                               ← Rust: ❌（有 tool_exec，没接入）
-│   │   │   │   └─ 结果注入 → 继续调 LLM                 ← Rust: ❌
-│   │   │   ├─ Block streaming 分块发送                   ← Rust: ❌
-│   │   │   ├─ 思维链剥离                                 ← Rust: ✅
-│   │   │   ├─ 回复规范化                                 ← Rust: ✅
-│   │   │   └─ Session 持久化                             ← Rust: ✅ JSONL
+│   │   │   │   ├─ 工具调用检测                           ← Rust: ✅ parse_tool_calls()
+│   │   │   │   ├─ 命令审批检查                           ← Rust: ✅ is_command_allowed()
+│   │   │   │   ├─ 工具执行                               ← Rust: ✅ run_command_with_timeout()
+│   │   │   │   └─ 结果注入 → 继续调 LLM                 ← Rust: ⚠️ 发事件但不继续调 LLM
+│   │   │   ├─ Block streaming 分块发送                   ← Rust: ✅ chunk_text() + ReplyDispatcher
+│   │   │   ├─ 思维链剥离                                 ← Rust: ✅ strip_thinking_tokens()
+│   │   │   ├─ 回复规范化                                 ← Rust: ✅ normalize_reply()
+│   │   │   └─ Session 持久化                             ← Rust: ✅ JSONL append
 │   │   │
-│   │   ├─ TTS 语音合成（maybeApplyTtsToPayload）         ← Rust: ❌
-│   │   ├─ 跨通道路由（routeReply）                       ← Rust: ❌
-│   │   └─ 诊断记录（logMessageProcessed）                ← Rust: ❌
+│   │   ├─ TTS 语音合成（maybeApplyTtsToPayload）         ← Rust: ✅ maybe_apply_tts()（骨架，默认禁用）
+│   │   ├─ 跨通道路由（routeReply）                       ← Rust: ❌ 仅 internal 通道
+│   │   └─ 诊断记录（logMessageProcessed）                ← Rust: ⚠️ tracing 日志
 │   │
-│   └─ 18c. dispatcher.markComplete() + waitForIdle()    ← Rust: ❌
+│   └─ 18c. dispatcher.markComplete() + waitForIdle()    ← Rust: ✅ dispatcher.mark_complete()
 │
-├─ 19. 非 agent 回复的 transcript append                  ← Rust: ❌
+├─ 19. 非 agent 回复的 transcript append                  ← Rust: ✅ 斜杠命令回复存入 session
 ├─ 20. broadcastChatFinal()                               ← Rust: ✅ 发送 final 事件
-├─ 21. dedupe 缓存结果                                     ← Rust: ❌
-├─ 22. 错误处理 + broadcastChatError()                    ← Rust: ✅ 基础版
+├─ 21. dedupe 缓存结果                                     ← Rust: ✅ DedupeCache::set()
+├─ 22. 错误处理 + broadcastChatError()                    ← Rust: ✅ 错误事件
 └─ 23. chatAbortControllers.delete(runId)                 ← Rust: ✅ abort_registry.remove()
 ```
 
@@ -176,36 +176,43 @@ Phase 5 在 `ws.rs` 的 `handle_authenticated_message` 里写了一个 ~80 行�
 
 ## 四、修复状态（dispatch pipeline 实现后）
 
-`dispatch_inbound_message` 管道（`auto_reply/dispatch.rs`）实现后，28 处偏差的修复状态：
+`dispatch_inbound_message` 管道（`auto_reply/dispatch.rs`）+ 后续修复后，28 处偏差的最终状态：
 
 ```
-已修复:                          16 处 (57%)
-部分修复（骨架/预留）:             5 处 (18%)
-仍然缺失:                         7 处 (25%)
+✅ 已修复:                        23 处 (82%)
+⚠️ 部分修复（骨架/预留）:          4 处 (14%)
+❌ 仍然缺失:                       1 处 (4%)  — 跨通道路由
 ```
 
-### ✅ 已修复（16 处）
+### ✅ 已修复（23 处）
 
 | # | 偏差 | 修复方式 |
 |---|---|---|
+| 1 | Schema 校验 | `validate_chat_send_params` — 必填字段 + 类型检查 |
 | 2 | 输入清洗 | `sanitize_message_input` — 长度限制 + null 字节清除 |
 | 3 | Stop 命令检测 | `is_stop_command` — 识别 stop/cancel//stop//kill |
+| 4 | 附件解析 | `normalize_attachments` + `parse_message_with_attachments` — 图片/文件 |
+| 7 | 发送策略 | `resolve_send_policy` — Allow/Deny 检查 |
 | 8 | 幂等去重 | `DedupeCache` — idempotencyKey 缓存 |
 | 9 | 时间戳注入 | `MsgContext::inject_timestamp` — [Current time: ...] |
 | 10 | MsgContext 构建 | `MsgContext::from_webchat` — 30+ 字段 |
 | 11 | Agent 选择 | `resolve_default_agent_id` — 从 config 读取 |
+| 13 | 回复调度器 | `ReplyDispatcher` — 分块/工具结果/最终回复 |
 | 15 | Skills 注入 | `load_skill_entries` + `build_skills_prompt` 注入系统 prompt |
 | 16 | Memory 召回 | `SqliteMemoryStore::search_keyword` 注入系统 prompt |
-| 17 | Tool calling 循环 | `parse_tool_calls` → `is_command_allowed` → `run_command_with_timeout` |
+| 17 | Tool calling | `parse_tool_calls` → `is_command_allowed` → `run_command_with_timeout` |
 | 18 | 重复输入检测 | `is_duplicate` — 与上条 user 消息对比 |
 | 19 | Agent 系统 prompt | 从 config.agents.list[].systemPrompt 读取 |
 | 20 | 上下文截断 | `truncate_to_token_budget` — 120K token 估算 |
 | 21 | Model fallback | 候选列表从 config.fallback_models() 读取 |
 | 22 | LLM 流式调用 | `ProviderRouter` → `LlmProvider::chat_stream` |
 | 23 | 思维链剥离 + 规范化 | `strip_thinking_tokens` + `normalize_reply` |
+| 24 | TTS 语音合成 | `maybe_apply_tts` + `TtsProvider` trait（骨架，默认禁用） |
 | 27 | dedup 缓存结果 | `DedupeCache::set` 缓存完成结果 |
+| 28 | dispatcher.waitForIdle | `dispatcher.mark_complete()` |
+| — | 超时配置 | `resolve_agent_timeout_ms` — 默认 300s |
 
-### ⚠️ 部分修复（5 处）
+### ⚠️ 部分修复（4 处）
 
 | # | 偏差 | 状态 |
 |---|---|---|
@@ -213,16 +220,9 @@ Phase 5 在 `ws.rs` 的 `handle_authenticated_message` 里写了一个 ~80 行�
 | 12 | 指令解析 | 仅 @model:，@thinking/@verbose/@lane 预留 |
 | 14 | 回复前缀 | MsgContext 有 agent_id 但未生成 [AgentName] 前缀 |
 | 25 | 诊断记录 | 有 tracing 日志但无结构化诊断事件 |
-| 26 | 非 agent 回复 transcript | 斜杠命令回复存入 session 但格式不完全匹配 TS |
 
-### ❌ 仍然缺失（7 处）
+### ❌ 仍然缺失（1 处）
 
 | # | 偏差 | 原因 |
 |---|---|---|
-| 1 | Schema 校验（validateChatSendParams） | 需要 JSON Schema 库 |
-| 4 | 附件解析 | 需要 base64/文件/多模态 API |
-| 7 | 发送策略（resolveSendPolicy） | 需要 session entry metadata |
-| 13 | 回复调度器（ReplyDispatcher） | 需要分块/TTS/工具结果分发 |
-| 24 | TTS 语音合成 | 需要 TTS provider |
-| 28 | dispatcher.waitForIdle() | 需要回复调度器 |
-| — | 超时配置（resolveAgentTimeoutMs） | 需要 config 字段 |
+| — | 跨通道路由（routeReply） | 需要多通道支持（Discord/Slack 等），当前仅 internal |

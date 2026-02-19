@@ -101,12 +101,32 @@ pub struct LlmConfig {
     pub ollama: Option<LlmProviderConfig>,
 }
 
+/// Web search configuration.
+/// Matches TypeScript `tools.web.search` config section.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebSearchConfig {
+    pub enabled: Option<bool>,
+    pub provider: Option<String>,
+    pub api_key: Option<String>,
+    pub base_url: Option<String>,
+    pub count: Option<u32>,
+}
+
+/// Tools configuration.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolsConfig {
+    pub web_search: Option<WebSearchConfig>,
+}
+
 /// Top-level OpenClaw config matching TypeScript `OpenClawConfig` in `src/config/types.openclaw.ts`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OpenClawConfig {
     pub gateway: Option<GatewayConfig>,
     pub agents: Option<AgentsConfig>,
     pub llm: Option<LlmConfig>,
+    pub tools: Option<ToolsConfig>,
 }
 
 impl OpenClawConfig {

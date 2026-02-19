@@ -103,49 +103,80 @@ impl MsgContext {
 
     /// Inject a timestamp prefix so the agent knows the current date/time.
     /// Matches TypeScript `injectTimestamp` in `src/gateway/server-methods/agent-timestamp.ts`.
+    /// Format: `[DOW YYYY-MM-DD HH:MM UTC] message`
+    /// Example: `[Wed 2026-02-19 17:50 UTC] 今年的春晚好看吗？`
     pub fn inject_timestamp(&mut self) {
-        let now = chrono_now_formatted();
-        let stamped = format!("[Current time: {now}]\n{}", self.body_for_agent);
-        self.body_for_agent = stamped;
+        if self.body_for_agent.trim().is_empty() {
+            return;
+        }
+        // Skip if already has a timestamp envelope
+        if self.body_for_agent.starts_with('[') && self.body_for_agent.contains("20") {
+            return;
+        }
+        let ts = format_zoned_timestamp();
+        self.body_for_agent = format!("[{ts}] {}", self.body_for_agent);
     }
 }
 
-/// Format current time as ISO-like string for timestamp injection.
-fn chrono_now_formatted() -> String {
+/// Format current time as `DOW YYYY-MM-DD HH:MM UTC`.
+/// Matches TypeScript `formatZonedTimestamp` + DOW prefix in `agent-timestamp.ts`.
+fn format_zoned_timestamp() -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    // Simple UTC timestamp (no chrono dependency needed)
+
     let secs_per_day = 86400u64;
     let days = now / secs_per_day;
     let time_of_day = now % secs_per_day;
     let hours = time_of_day / 3600;
     let minutes = (time_of_day % 3600) / 60;
-    let seconds = time_of_day % 60;
 
-    // Approximate date calculation (good enough for AI context)
+    // Date calculation
     let mut y = 1970i64;
     let mut remaining_days = days as i64;
     loop {
-        let days_in_year = if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) { 366 } else { 365 };
+        let days_in_year = if is_leap(y) { 366 } else { 365 };
         if remaining_days < days_in_year {
             break;
         }
         remaining_days -= days_in_year;
         y += 1;
     }
-    let months = [31, if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let leap = is_leap(y);
+    let month_days = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
     let mut m = 1u32;
-    for &days_in_month in &months {
-        if remaining_days < days_in_month {
+    for &dm in &month_days {
+        if remaining_days < dm {
             break;
         }
-        remaining_days -= days_in_month;
+        remaining_days -= dm;
         m += 1;
     }
     let d = remaining_days + 1;
-    format!("{y:04}-{m:02}-{d:02}T{hours:02}:{minutes:02}:{seconds:02}Z")
+
+    // Day of week (Zeller-like: 1970-01-01 was Thursday)
+    let dow_names = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    let dow = dow_names[(days % 7) as usize];
+
+    format!("{dow} {y:04}-{m:02}-{d:02} {hours:02}:{minutes:02} UTC")
+}
+
+fn is_leap(y: i64) -> bool {
+    y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
 }
 
 #[cfg(test)]
@@ -154,7 +185,8 @@ mod tests {
 
     #[test]
     fn webchat_context_creation() {
-        let ctx = MsgContext::from_webchat("session-1", "Hello", "run-1", Some("user-1"), Some("Alice"));
+        let ctx =
+            MsgContext::from_webchat("session-1", "Hello", "run-1", Some("user-1"), Some("Alice"));
         assert_eq!(ctx.session_key, "session-1");
         assert_eq!(ctx.body, "Hello");
         assert_eq!(ctx.message_sid, "run-1");
@@ -168,17 +200,29 @@ mod tests {
     fn timestamp_injection() {
         let mut ctx = MsgContext::from_webchat("s1", "What time is it?", "r1", None, None);
         ctx.inject_timestamp();
-        assert!(ctx.body_for_agent.starts_with("[Current time:"));
+        // Format: [DOW YYYY-MM-DD HH:MM UTC] message
+        assert!(ctx.body_for_agent.starts_with("["));
+        assert!(ctx.body_for_agent.contains("UTC]"));
         assert!(ctx.body_for_agent.contains("What time is it?"));
-        // body unchanged
+        // body unchanged (raw for UI display)
         assert_eq!(ctx.body, "What time is it?");
     }
 
     #[test]
-    fn chrono_format() {
-        let ts = chrono_now_formatted();
-        assert!(ts.contains('T'));
-        assert!(ts.ends_with('Z'));
-        assert!(ts.starts_with("20")); // year 20xx
+    fn timestamp_format() {
+        let ts = format_zoned_timestamp();
+        // e.g. "Wed 2026-02-19 09:50 UTC"
+        assert!(ts.contains("UTC"));
+        assert!(ts.contains("20")); // year 20xx
+        assert!(ts.len() > 20);
+    }
+
+    #[test]
+    fn timestamp_no_double_stamp() {
+        let mut ctx = MsgContext::from_webchat("s1", "hello", "r1", None, None);
+        ctx.inject_timestamp();
+        let first = ctx.body_for_agent.clone();
+        ctx.inject_timestamp(); // second call should be no-op
+        assert_eq!(ctx.body_for_agent, first);
     }
 }

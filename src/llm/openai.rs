@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use crate::llm::provider::{ChatDelta, ChatMessage, ChatOptions, ChatResponse, ChatRole, LlmError, LlmProvider};
+use crate::llm::provider::{
+    ChatDelta, ChatMessage, ChatOptions, ChatResponse, ChatRole, LlmError, LlmProvider,
+    ToolCallDelta,
+};
 
 const DEFAULT_OPENAI_URL: &str = "https://api.openai.com/v1";
 
@@ -16,7 +19,10 @@ pub struct OpenAiProvider {
 impl OpenAiProvider {
     pub fn new(api_key: &str, base_url: Option<&str>) -> Self {
         Self {
-            base_url: base_url.unwrap_or(DEFAULT_OPENAI_URL).trim_end_matches('/').to_string(),
+            base_url: base_url
+                .unwrap_or(DEFAULT_OPENAI_URL)
+                .trim_end_matches('/')
+                .to_string(),
             api_key: api_key.to_string(),
             client: reqwest::Client::new(),
         }
@@ -32,6 +38,8 @@ struct OpenAiRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     max_tokens: Option<u32>,
     stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<Vec<serde_json::Value>>,
 }
 
 #[derive(Serialize)]
@@ -56,27 +64,48 @@ struct OpenAiChoice {
 #[derive(Deserialize)]
 struct OpenAiRespMessage {
     content: Option<String>,
+    tool_calls: Option<Vec<OpenAiToolCallDelta>>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiToolCallDelta {
+    index: Option<usize>,
+    id: Option<String>,
+    function: Option<OpenAiToolCallFunction>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiToolCallFunction {
+    name: Option<String>,
+    arguments: Option<String>,
 }
 
 fn to_openai_messages(messages: &[ChatMessage]) -> Vec<OpenAiMessage> {
-    messages.iter().map(|m| OpenAiMessage {
-        role: match m.role {
-            ChatRole::System => "system".to_string(),
-            ChatRole::User => "user".to_string(),
-            ChatRole::Assistant => "assistant".to_string(),
-        },
-        content: m.content.clone(),
-    }).collect()
+    messages
+        .iter()
+        .map(|m| OpenAiMessage {
+            role: match m.role {
+                ChatRole::System => "system".to_string(),
+                ChatRole::User => "user".to_string(),
+                ChatRole::Assistant => "assistant".to_string(),
+            },
+            content: m.content.clone(),
+        })
+        .collect()
 }
 
 impl LlmProvider for OpenAiProvider {
-    fn name(&self) -> &str { "openai" }
+    fn name(&self) -> &str {
+        "openai"
+    }
 
     fn chat(
         &self,
         messages: Vec<ChatMessage>,
         opts: ChatOptions,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ChatResponse, LlmError>> + Send + '_>> {
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<ChatResponse, LlmError>> + Send + '_>,
+    > {
         Box::pin(async move {
             let url = format!("{}/chat/completions", self.base_url);
             let body = OpenAiRequest {
@@ -85,13 +114,20 @@ impl LlmProvider for OpenAiProvider {
                 temperature: opts.temperature,
                 max_tokens: opts.max_tokens,
                 stream: false,
+                tools: opts.tools.clone(),
             };
 
-            let resp = self.client.post(&url)
+            let resp = self
+                .client
+                .post(&url)
                 .bearer_auth(&self.api_key)
                 .json(&body)
-                .send().await
-                .map_err(|e| LlmError { message: format!("openai request failed: {e}"), retryable: true })?;
+                .send()
+                .await
+                .map_err(|e| LlmError {
+                    message: format!("openai request failed: {e}"),
+                    retryable: true,
+                })?;
 
             if !resp.status().is_success() {
                 let status = resp.status();
@@ -102,15 +138,22 @@ impl LlmProvider for OpenAiProvider {
                 });
             }
 
-            let data: OpenAiResponse = resp.json().await
-                .map_err(|e| LlmError { message: format!("openai parse error: {e}"), retryable: false })?;
+            let data: OpenAiResponse = resp.json().await.map_err(|e| LlmError {
+                message: format!("openai parse error: {e}"),
+                retryable: false,
+            })?;
 
-            let content = data.choices.first()
+            let content = data
+                .choices
+                .first()
                 .and_then(|c| c.message.as_ref())
                 .and_then(|m| m.content.clone())
                 .unwrap_or_default();
 
-            Ok(ChatResponse { content, model: data.model.unwrap_or(opts.model) })
+            Ok(ChatResponse {
+                content,
+                model: data.model.unwrap_or(opts.model),
+            })
         })
     }
 
@@ -119,7 +162,8 @@ impl LlmProvider for OpenAiProvider {
         messages: Vec<ChatMessage>,
         opts: ChatOptions,
         tx: mpsc::UnboundedSender<ChatDelta>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), LlmError>> + Send + '_>> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), LlmError>> + Send + '_>>
+    {
         Box::pin(async move {
             let url = format!("{}/chat/completions", self.base_url);
             let body = OpenAiRequest {
@@ -128,13 +172,20 @@ impl LlmProvider for OpenAiProvider {
                 temperature: opts.temperature,
                 max_tokens: opts.max_tokens,
                 stream: true,
+                tools: opts.tools,
             };
 
-            let resp = self.client.post(&url)
+            let resp = self
+                .client
+                .post(&url)
                 .bearer_auth(&self.api_key)
                 .json(&body)
-                .send().await
-                .map_err(|e| LlmError { message: format!("openai stream failed: {e}"), retryable: true })?;
+                .send()
+                .await
+                .map_err(|e| LlmError {
+                    message: format!("openai stream failed: {e}"),
+                    retryable: true,
+                })?;
 
             if !resp.status().is_success() {
                 let status = resp.status();
@@ -152,7 +203,8 @@ impl LlmProvider for OpenAiProvider {
 
             while let Some(chunk) = stream.next().await {
                 let bytes = chunk.map_err(|e| LlmError {
-                    message: format!("openai stream read error: {e}"), retryable: false,
+                    message: format!("openai stream read error: {e}"),
+                    retryable: false,
                 })?;
                 buffer.push_str(&String::from_utf8_lossy(&bytes));
 
@@ -161,29 +213,71 @@ impl LlmProvider for OpenAiProvider {
                     buffer = buffer[newline_pos + 1..].to_string();
 
                     let line = line.trim();
-                    if line.is_empty() || !line.starts_with("data: ") { continue; }
+                    if line.is_empty() || !line.starts_with("data: ") {
+                        continue;
+                    }
 
                     let data = &line[6..];
                     if data == "[DONE]" {
-                        let _ = tx.send(ChatDelta { content: String::new(), done: true });
+                        let _ = tx.send(ChatDelta {
+                            content: String::new(),
+                            done: true,
+                            tool_calls: vec![],
+                        });
                         return Ok(());
                     }
 
                     if let Ok(resp) = serde_json::from_str::<OpenAiResponse>(data) {
                         if let Some(choice) = resp.choices.first() {
-                            let content = choice.delta.as_ref()
+                            let content = choice
+                                .delta
+                                .as_ref()
                                 .and_then(|d| d.content.clone())
                                 .unwrap_or_default();
                             let done = choice.finish_reason.is_some();
-                            if !content.is_empty() || done {
-                                let _ = tx.send(ChatDelta { content, done });
+
+                            // Extract tool_calls from delta (OpenAI streaming format)
+                            let tc_deltas: Vec<ToolCallDelta> = choice
+                                .delta
+                                .as_ref()
+                                .and_then(|d| d.tool_calls.as_ref())
+                                .map(|tcs| {
+                                    tcs.iter()
+                                        .map(|tc| ToolCallDelta {
+                                            index: tc.index.unwrap_or(0),
+                                            id: tc.id.clone().unwrap_or_default(),
+                                            name: tc
+                                                .function
+                                                .as_ref()
+                                                .and_then(|f| f.name.clone())
+                                                .unwrap_or_default(),
+                                            arguments: tc
+                                                .function
+                                                .as_ref()
+                                                .and_then(|f| f.arguments.clone())
+                                                .unwrap_or_default(),
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+
+                            if !content.is_empty() || done || !tc_deltas.is_empty() {
+                                let _ = tx.send(ChatDelta {
+                                    content,
+                                    done,
+                                    tool_calls: tc_deltas,
+                                });
                             }
                         }
                     }
                 }
             }
 
-            let _ = tx.send(ChatDelta { content: String::new(), done: true });
+            let _ = tx.send(ChatDelta {
+                content: String::new(),
+                done: true,
+                tool_calls: vec![],
+            });
             Ok(())
         })
     }
@@ -209,8 +303,14 @@ mod tests {
     #[test]
     fn openai_message_conversion() {
         let msgs = vec![
-            ChatMessage { role: ChatRole::System, content: "Be helpful".to_string() },
-            ChatMessage { role: ChatRole::User, content: "Hi".to_string() },
+            ChatMessage {
+                role: ChatRole::System,
+                content: "Be helpful".to_string(),
+            },
+            ChatMessage {
+                role: ChatRole::User,
+                content: "Hi".to_string(),
+            },
         ];
         let converted = to_openai_messages(&msgs);
         assert_eq!(converted[0].role, "system");

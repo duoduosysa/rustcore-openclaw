@@ -15,14 +15,24 @@ use tokio::sync::mpsc;
 use crate::agent::scope::{ModelRef, resolve_default_agent_id};
 use crate::agent::skills::types::SkillSnapshot;
 use crate::agent::skills::workspace::{build_skills_prompt, load_skill_entries};
+use crate::auto_reply::attachments::{normalize_attachments, parse_message_with_attachments};
 use crate::auto_reply::commands::handle_slash_command;
 use crate::auto_reply::context::MsgContext;
 use crate::auto_reply::directives;
+use crate::auto_reply::reply_dispatcher::{
+    ReplyDispatcher, ReplyPayload, channel_max_chars, chunk_text,
+};
 use crate::auto_reply::sanitize::{
-    DedupeCache, DedupeEntry, is_stop_command, sanitize_message_input,
+    DedupeCache, DedupeEntry, SendPolicy, is_stop_command, resolve_agent_timeout_ms,
+    resolve_send_policy, sanitize_message_input, validate_chat_send_params,
 };
 use crate::auto_reply::tool_call::parse_tool_calls;
 use crate::auto_reply::tool_exec::run_command_with_timeout;
+use crate::auto_reply::tts::{maybe_apply_tts, resolve_tts_config};
+use crate::auto_reply::web_search::{
+    format_search_results, is_web_search_enabled, resolve_web_search_config, search_web,
+    web_search_tool_definition,
+};
 use crate::config::loader::load_config;
 use crate::config::paths::{resolve_sessions_dir, resolve_skills_dir};
 use crate::hooks::loader::HookRegistry;
@@ -102,6 +112,46 @@ pub async fn dispatch_inbound_message(
     ctx.body = message.clone();
     ctx.raw_body = message.clone();
 
+    // ── Step 1b: Send policy check ──
+    let cfg = load_config().unwrap_or_default();
+    let send_policy = resolve_send_policy(&session_key, &dispatch.chat_store);
+    if send_policy == SendPolicy::Deny {
+        return DispatchResult {
+            run_id,
+            session_key,
+            response_text: String::new(),
+            aborted: false,
+            slash_command_handled: false,
+            deduplicated: false,
+            error: Some("send blocked by session policy".to_string()),
+        };
+    }
+
+    // ── Step 1c: Timeout resolution ──
+    let timeout_ms = resolve_agent_timeout_ms(&cfg, None);
+    log.debug(&format!("agent timeout: {timeout_ms}ms"));
+
+    // ── Step 1d: Attachment parsing ──
+    if !ctx.attachments.is_empty() {
+        match parse_message_with_attachments(&message, &ctx.attachments, 5_000_000) {
+            Ok((updated_msg, images)) => {
+                ctx.body_for_agent = updated_msg;
+                ctx.images = images;
+            }
+            Err(e) => {
+                return DispatchResult {
+                    run_id,
+                    session_key,
+                    response_text: String::new(),
+                    aborted: false,
+                    slash_command_handled: false,
+                    deduplicated: false,
+                    error: Some(format!("attachment error: {e}")),
+                };
+            }
+        }
+    }
+
     // ── Step 2: Stop command detection ──
     if is_stop_command(&message) {
         let ids = dispatch
@@ -139,7 +189,7 @@ pub async fn dispatch_inbound_message(
     }
 
     // ── Step 4: Context building + timestamp injection ──
-    let cfg = load_config().unwrap_or_default();
+    // (cfg already loaded in Step 1b)
     ctx.inject_timestamp();
 
     // ── Step 5: Agent selection ──
@@ -281,6 +331,19 @@ pub async fn dispatch_inbound_message(
         }
     }
 
+    // Web search tool description in system prompt
+    // (TS registers tools via AnyAgentTool; we also add to system prompt for reliability)
+    if is_web_search_enabled(&cfg) {
+        system_parts.push(
+            "You have access to a `web_search` tool. Use it when the user asks about:\n\
+             - Current events, news, weather, prices, or anything requiring up-to-date information\n\
+             - Facts you're uncertain about\n\
+             - Anything that may have changed after your training cutoff\n\
+             The tool will be called automatically via function calling when you request it."
+            .to_string(),
+        );
+    }
+
     let system_prompt = if system_parts.is_empty() {
         None
     } else {
@@ -354,16 +417,23 @@ pub async fn dispatch_inbound_message(
     }
 
     // Session history → LLM messages
-    for m in &history {
+    // TS behavior: the last user message uses bodyForAgent (with timestamp prefix),
+    // while earlier messages use raw content from history (for display).
+    let history_len = history.len();
+    for (i, m) in history.iter().enumerate() {
         let role = match m.role.as_str() {
-            "system" => continue, // skip system messages from history
+            "system" => continue,
             "assistant" => ChatRole::Assistant,
             _ => ChatRole::User,
         };
-        llm_messages.push(LlmChatMessage {
-            role,
-            content: m.content.clone(),
-        });
+        // Replace the last user message with body_for_agent (has timestamp + attachments)
+        let content = if i == history_len - 1 && m.role == "user" && !ctx.body_for_agent.is_empty()
+        {
+            ctx.body_for_agent.clone()
+        } else {
+            m.content.clone()
+        };
+        llm_messages.push(LlmChatMessage { role, content });
     }
 
     let msg_count = llm_messages.len();
@@ -382,147 +452,255 @@ pub async fn dispatch_inbound_message(
     );
     let _ = ws_tx.send(serde_json::to_string(&typing_event).unwrap());
 
-    // ── Step 13: LLM streaming call ──
-    let opts = ChatOptions {
-        model: model_ref.model.clone(),
-        ..Default::default()
+    // ── Step 13: Build tools definition ──
+    let web_search_enabled = is_web_search_enabled(&cfg);
+    let tools_defs = if web_search_enabled {
+        Some(vec![web_search_tool_definition()])
+    } else {
+        None
     };
 
-    let (delta_tx, mut delta_rx) = mpsc::unbounded_channel::<ChatDelta>();
-    let provider_fut = provider.chat_stream(llm_messages.clone(), opts, delta_tx);
-    tokio::pin!(provider_fut);
-    let mut provider_done = false;
-
+    // ── Step 14: LLM streaming call (with tool calling re-loop) ──
+    // Architecture matches TypeScript pi-agent-core:
+    //   Stream → accumulate tool_calls from delta.tool_calls → execute → inject → re-call LLM
+    let max_tool_rounds = 5;
     let mut full_response = String::new();
     let mut seq: u64 = 0;
     let mut aborted = false;
     let mut provider_error: Option<String> = None;
+    let mut current_messages = llm_messages.clone();
 
-    loop {
-        tokio::select! {
-            _ = cancel.cancelled() => {
-                aborted = true;
-                break;
-            }
-            result = &mut provider_fut, if !provider_done => {
-                provider_done = true;
-                if let Err(e) = result {
-                    provider_error = Some(e.to_string());
+    for tool_round in 0..=max_tool_rounds {
+        // Round 0: pass tools so LLM can call web_search
+        // Round 1+: no tools, LLM just answers based on injected search results
+        let opts = ChatOptions {
+            model: model_ref.model.clone(),
+            tools: if tool_round == 0 {
+                tools_defs.clone()
+            } else {
+                None
+            },
+            ..Default::default()
+        };
+
+        let (delta_tx, mut delta_rx) = mpsc::unbounded_channel::<ChatDelta>();
+        let provider_fut = provider.chat_stream(current_messages.clone(), opts, delta_tx);
+        tokio::pin!(provider_fut);
+        let mut provider_done = false;
+        let mut round_text = String::new();
+
+        // Accumulate tool_calls from streaming deltas (like TS accumulatedToolCalls)
+        // OpenAI streams tool_calls across multiple chunks with the same index
+        use std::collections::HashMap;
+        let mut acc_tool_calls: HashMap<usize, (String, String, String)> = HashMap::new(); // index → (id, name, arguments)
+
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => {
+                    aborted = true;
+                    break;
                 }
-            }
-            delta = delta_rx.recv() => {
-                match delta {
-                    Some(d) => {
-                        if !d.content.is_empty() {
-                            full_response.push_str(&d.content);
-                            let event = EventFrame::new("chat", json!({
-                                "runId": run_id, "sessionKey": session_key,
-                                "seq": seq, "state": "delta",
-                                "delta": d.content, "done": false
-                            }));
-                            seq += 1;
-                            let _ = ws_tx.send(serde_json::to_string(&event).unwrap());
-                        }
-                        if d.done { break; }
+                result = &mut provider_fut, if !provider_done => {
+                    provider_done = true;
+                    if let Err(e) = result {
+                        provider_error = Some(e.to_string());
                     }
-                    None => break,
                 }
-            }
-        }
-    }
+                delta = delta_rx.recv() => {
+                    match delta {
+                        Some(d) => {
+                            // Accumulate text content
+                            if !d.content.is_empty() {
+                                round_text.push_str(&d.content);
+                            }
 
-    // Check provider error
-    if let Some(ref e) = provider_error {
-        if full_response.is_empty() {
-            return DispatchResult {
-                run_id,
-                session_key,
-                response_text: String::new(),
-                aborted,
-                slash_command_handled: false,
-                deduplicated: false,
-                error: Some(format!("LLM error: {e}")),
-            };
-        }
-        log.error(&format!("LLM stream error (partial saved): {e}"));
-    }
+                            // Accumulate tool_calls (streamed across chunks by index)
+                            for tc in &d.tool_calls {
+                                let entry = acc_tool_calls.entry(tc.index).or_insert_with(|| {
+                                    (String::new(), String::new(), String::new())
+                                });
+                                if !tc.id.is_empty() { entry.0 = tc.id.clone(); }
+                                if !tc.name.is_empty() { entry.1 = tc.name.clone(); }
+                                entry.2.push_str(&tc.arguments); // arguments stream incrementally
+                            }
 
-    // ── Step 14: Tool calling loop ──
-    // Check if the response contains tool calls and execute them
-    // This implements the detect → approve → execute → inject → continue loop
-    let tool_call_response = serde_json::from_str::<serde_json::Value>(&full_response).ok();
-    if let Some(ref resp_json) = tool_call_response {
-        let tool_calls = parse_tool_calls(resp_json);
-        if !tool_calls.is_empty() {
-            log.info(&format!("detected {} tool calls", tool_calls.len()));
-            for tc in &tool_calls {
-                // Check approval
-                let is_allowed = dispatch
-                    .exec_approvals
-                    .is_command_allowed(&tc.name, &agent_id)
-                    .await;
-
-                if is_allowed {
-                    log.info(&format!("executing tool: {} (auto-approved)", tc.name));
-                    // Execute the tool
-                    let args_str = tc.arguments.to_string();
-                    let result = run_command_with_timeout(
-                        &tc.name,
-                        &[&args_str],
-                        None,
-                        Duration::from_secs(30),
-                        None,
-                    )
-                    .await;
-
-                    match result {
-                        Ok(exec_result) => {
-                            let tool_output = if !exec_result.stdout.is_empty() {
-                                exec_result.stdout.clone()
-                            } else {
-                                exec_result.stderr.clone()
-                            };
-                            // Send tool result as event
-                            let event = EventFrame::new(
-                                "chat",
-                                json!({
+                            // Stream text deltas to client (only when NOT a tool call round)
+                            if !d.content.is_empty() && acc_tool_calls.is_empty() {
+                                full_response.push_str(&d.content);
+                                let event = EventFrame::new("chat", json!({
                                     "runId": run_id, "sessionKey": session_key,
-                                    "seq": seq, "state": "tool_result",
-                                    "toolCallId": tc.id, "toolName": tc.name,
-                                    "output": tool_output,
-                                }),
-                            );
-                            seq += 1;
-                            let _ = ws_tx.send(serde_json::to_string(&event).unwrap());
+                                    "seq": seq, "state": "delta",
+                                    "delta": d.content, "done": false
+                                }));
+                                seq += 1;
+                                let _ = ws_tx.send(serde_json::to_string(&event).unwrap());
+                            }
+
+                            if d.done { break; }
                         }
-                        Err(e) => {
-                            log.error(&format!("tool exec error: {e}"));
-                        }
+                        None => break,
                     }
-                } else {
-                    log.info(&format!("tool {} requires approval", tc.name));
-                    // Request approval
-                    let _req = dispatch
-                        .exec_approvals
-                        .request_approval(&tc.name, Some(&agent_id), Some(session_key.as_str()))
-                        .await;
-                    let event = EventFrame::new(
-                        "chat",
-                        json!({
-                            "runId": run_id, "sessionKey": session_key,
-                            "seq": seq, "state": "approval_required",
-                            "toolName": tc.name,
-                        }),
-                    );
-                    seq += 1;
-                    let _ = ws_tx.send(serde_json::to_string(&event).unwrap());
                 }
             }
         }
+
+        if aborted {
+            break;
+        }
+
+        if let Some(ref e) = provider_error {
+            if round_text.is_empty() && full_response.is_empty() {
+                return DispatchResult {
+                    run_id,
+                    session_key,
+                    response_text: String::new(),
+                    aborted,
+                    slash_command_handled: false,
+                    deduplicated: false,
+                    error: Some(format!("LLM error: {e}")),
+                };
+            }
+            break;
+        }
+
+        // ── Tool call detection (from accumulated streaming tool_calls) ──
+        let web_search_calls: Vec<_> = acc_tool_calls
+            .values()
+            .filter(|(_, name, _)| name == "web_search")
+            .collect();
+
+        if web_search_calls.is_empty() || !web_search_enabled {
+            // No tool calls — round_text is the final response
+            if tool_round > 0 && !round_text.is_empty() {
+                // Second round: stream the final answer
+                full_response = round_text;
+                let event = EventFrame::new(
+                    "chat",
+                    json!({
+                        "runId": run_id, "sessionKey": session_key,
+                        "seq": seq, "state": "delta",
+                        "delta": full_response, "done": false
+                    }),
+                );
+                seq += 1;
+                let _ = ws_tx.send(serde_json::to_string(&event).unwrap());
+            } else if tool_round == 0 && full_response.is_empty() {
+                full_response = round_text;
+            }
+            break;
+        }
+
+        // ── Execute web_search tool calls ──
+        log.info(&format!(
+            "detected {} tool call(s) in round {tool_round}",
+            web_search_calls.len()
+        ));
+        let ws_config = resolve_web_search_config(&cfg);
+
+        for (_id, _name, arguments) in &web_search_calls {
+            // Parse arguments JSON to extract query
+            let args_json: serde_json::Value = serde_json::from_str(arguments).unwrap_or_default();
+            let query = args_json
+                .get("query")
+                .and_then(|v| v.as_str())
+                .unwrap_or("search");
+
+            log.info(&format!("tool call: web_search(query=\"{query}\")"));
+
+            // Send searching indicator to client
+            let event = EventFrame::new(
+                "chat",
+                json!({
+                    "runId": run_id, "sessionKey": session_key,
+                    "seq": seq, "state": "tool_call",
+                    "toolName": "web_search", "toolQuery": query,
+                }),
+            );
+            seq += 1;
+            let _ = ws_tx.send(serde_json::to_string(&event).unwrap());
+
+            // Call Bocha search API
+            if let Some(ref ws_cfg) = ws_config {
+                match search_web(query, ws_cfg).await {
+                    Ok(search_response) => {
+                        let search_text = format_search_results(&search_response);
+                        log.info(&format!(
+                            "web_search returned {} results",
+                            search_response.results.len()
+                        ));
+
+                        // Inject tool call + result into conversation (matches TS pattern)
+                        current_messages.push(LlmChatMessage {
+                            role: ChatRole::Assistant,
+                            content: format!("[Calling web_search(\"{query}\")]"),
+                        });
+                        current_messages.push(LlmChatMessage {
+                            role: ChatRole::User,
+                            content: format!(
+                                "[web_search results for \"{query}\"]\n\n{search_text}\n\nPlease answer the original question based on the search results above."
+                            ),
+                        });
+
+                        let event = EventFrame::new(
+                            "chat",
+                            json!({
+                                "runId": run_id, "sessionKey": session_key,
+                                "seq": seq, "state": "tool_result",
+                                "toolName": "web_search",
+                                "resultCount": search_response.results.len(),
+                            }),
+                        );
+                        seq += 1;
+                        let _ = ws_tx.send(serde_json::to_string(&event).unwrap());
+                    }
+                    Err(e) => {
+                        log.error(&format!("web_search failed: {e}"));
+                        current_messages.push(LlmChatMessage {
+                            role: ChatRole::User,
+                            content: format!(
+                                "[Web search failed: {e}. Please answer based on your knowledge.]"
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+        // Continue loop → re-call LLM with search results injected (without tools)
     }
 
     // ── Step 15: Reply normalization (strip thinking + normalize) ──
     let cleaned = directives::normalize_reply(&directives::strip_thinking_tokens(&full_response));
+
+    // ── Step 15b: TTS check (maybeApplyTtsToPayload) ──
+    let tts_config = resolve_tts_config(&cfg);
+    let _tts_audio = maybe_apply_tts(&cleaned, &tts_config, &ctx.surface);
+    // If TTS returned audio URL, it would be attached to the final reply payload.
+    // Currently TTS is disabled by default; provider implementations will enable it.
+
+    // ── Step 15c: Chunked delivery via ReplyDispatcher ──
+    let (mut dispatcher, _dispatcher_rx) = ReplyDispatcher::new();
+    let max_chars = channel_max_chars(&ctx.surface);
+    if !cleaned.is_empty() && cleaned.len() > max_chars {
+        let chunks = chunk_text(&cleaned, max_chars);
+        for chunk in &chunks {
+            dispatcher.send_block_reply(ReplyPayload {
+                text: Some(chunk.clone()),
+                media_url: None,
+                audio_as_voice: None,
+            });
+        }
+    }
+    dispatcher.send_final_reply(ReplyPayload {
+        text: if cleaned.is_empty() {
+            None
+        } else {
+            Some(cleaned.clone())
+        },
+        media_url: None,
+        audio_as_voice: None,
+    });
+    dispatcher.mark_complete();
+    // dispatcher.waitForIdle equivalent: mark_complete signals no more replies
 
     // ── Step 16: Session persistence ──
     if !cleaned.is_empty() {
