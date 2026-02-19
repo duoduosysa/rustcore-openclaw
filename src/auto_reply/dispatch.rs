@@ -28,6 +28,8 @@ use crate::auto_reply::sanitize::{
 };
 use crate::auto_reply::tool_call::parse_tool_calls;
 use crate::auto_reply::tool_exec::run_command_with_timeout;
+use crate::auto_reply::tools;
+use crate::auto_reply::tools::common::ToolExecContext;
 use crate::auto_reply::tts::{maybe_apply_tts, resolve_tts_config};
 use crate::auto_reply::web_search::{
     format_search_results, is_web_search_enabled, resolve_web_search_config, search_web,
@@ -63,6 +65,7 @@ pub struct DispatchContext {
     pub exec_approvals: ExecApprovalStore,
     pub dedupe: DedupeCache,
     pub hook_registry: HookRegistry,
+    pub agent_store: crate::server::agent_store::AgentStore,
 }
 
 /// Dispatch an inbound chat message through the full pipeline.
@@ -331,16 +334,26 @@ pub async fn dispatch_inbound_message(
         }
     }
 
-    // Web search tool description in system prompt
-    // (TS registers tools via AnyAgentTool; we also add to system prompt for reliability)
+    // ── Build tool registry (matches TS createOpenClawTools) ──
+    let tool_ctx = tools::ToolContext {
+        config: cfg.clone(),
+        chat_store: dispatch.chat_store.clone(),
+        agent_store: dispatch.agent_store.clone(),
+        agent_session_key: Some(session_key.clone()),
+    };
+    let registered_tools = tools::create_openclaw_tools(&tool_ctx);
+    let tool_map = tools::build_tool_map(&registered_tools);
+
+    // Add tool descriptions to system prompt (matches TS behavior)
+    let tools_prompt = tools::build_tools_system_prompt(&registered_tools);
+    if !tools_prompt.is_empty() {
+        system_parts.push(tools_prompt);
+    }
     if is_web_search_enabled(&cfg) {
         system_parts.push(
-            "You have access to a `web_search` tool. Use it when the user asks about:\n\
-             - Current events, news, weather, prices, or anything requiring up-to-date information\n\
-             - Facts you're uncertain about\n\
-             - Anything that may have changed after your training cutoff\n\
-             The tool will be called automatically via function calling when you request it."
-            .to_string(),
+            "You also have access to a `web_search` tool for current events, news, \
+             weather, prices, or anything requiring up-to-date information."
+                .to_string(),
         );
     }
 
@@ -452,12 +465,24 @@ pub async fn dispatch_inbound_message(
     );
     let _ = ws_tx.send(serde_json::to_string(&typing_event).unwrap());
 
-    // ── Step 13: Build tools definition ──
+    // ── Step 13b: Build tools definition for LLM function calling ──
     let web_search_enabled = is_web_search_enabled(&cfg);
-    let tools_defs = if web_search_enabled {
-        Some(vec![web_search_tool_definition()])
-    } else {
+    let mut all_tool_defs = tools::build_tools_json(&registered_tools);
+    if web_search_enabled {
+        all_tool_defs.push(web_search_tool_definition());
+    }
+    let tools_defs = if all_tool_defs.is_empty() {
         None
+    } else {
+        Some(all_tool_defs)
+    };
+
+    // Build ToolExecContext for executing registered tools
+    let tool_exec_ctx = ToolExecContext {
+        chat_store: dispatch.chat_store.clone(),
+        agent_store: dispatch.agent_store.clone(),
+        config: cfg.clone(),
+        session_key: session_key.clone(),
     };
 
     // ── Step 14: LLM streaming call (with tool calling re-loop) ──
@@ -471,15 +496,11 @@ pub async fn dispatch_inbound_message(
     let mut current_messages = llm_messages.clone();
 
     for tool_round in 0..=max_tool_rounds {
-        // Round 0: pass tools so LLM can call web_search
-        // Round 1+: no tools, LLM just answers based on injected search results
+        // Round 0: pass tools so LLM can call them
+        // Round 1+: keep tools available so LLM can chain calls (up to max_tool_rounds)
         let opts = ChatOptions {
             model: model_ref.model.clone(),
-            tools: if tool_round == 0 {
-                tools_defs.clone()
-            } else {
-                None
-            },
+            tools: tools_defs.clone(),
             ..Default::default()
         };
 
@@ -564,15 +585,9 @@ pub async fn dispatch_inbound_message(
         }
 
         // ── Tool call detection (from accumulated streaming tool_calls) ──
-        let web_search_calls: Vec<_> = acc_tool_calls
-            .values()
-            .filter(|(_, name, _)| name == "web_search")
-            .collect();
-
-        if web_search_calls.is_empty() || !web_search_enabled {
+        if acc_tool_calls.is_empty() {
             // No tool calls — round_text is the final response
             if tool_round > 0 && !round_text.is_empty() {
-                // Second round: stream the final answer
                 full_response = round_text;
                 let event = EventFrame::new(
                     "chat",
@@ -590,82 +605,92 @@ pub async fn dispatch_inbound_message(
             break;
         }
 
-        // ── Execute web_search tool calls ──
+        // ── Execute ALL accumulated tool calls (generic dispatch) ──
         log.info(&format!(
             "detected {} tool call(s) in round {tool_round}",
-            web_search_calls.len()
+            acc_tool_calls.len()
         ));
-        let ws_config = resolve_web_search_config(&cfg);
 
-        for (_id, _name, arguments) in &web_search_calls {
-            // Parse arguments JSON to extract query
+        let mut any_executed = false;
+        for (_idx, (call_id, call_name, arguments)) in &acc_tool_calls {
             let args_json: serde_json::Value = serde_json::from_str(arguments).unwrap_or_default();
-            let query = args_json
-                .get("query")
-                .and_then(|v| v.as_str())
-                .unwrap_or("search");
 
-            log.info(&format!("tool call: web_search(query=\"{query}\")"));
+            log.info(&format!("tool call: {call_name}(args={arguments})"));
 
-            // Send searching indicator to client
+            // Send tool_call indicator to client
             let event = EventFrame::new(
                 "chat",
                 json!({
                     "runId": run_id, "sessionKey": session_key,
                     "seq": seq, "state": "tool_call",
-                    "toolName": "web_search", "toolQuery": query,
+                    "toolName": call_name, "toolCallId": call_id,
                 }),
             );
             seq += 1;
             let _ = ws_tx.send(serde_json::to_string(&event).unwrap());
 
-            // Call Bocha search API
-            if let Some(ref ws_cfg) = ws_config {
-                match search_web(query, ws_cfg).await {
-                    Ok(search_response) => {
-                        let search_text = format_search_results(&search_response);
-                        log.info(&format!(
-                            "web_search returned {} results",
-                            search_response.results.len()
-                        ));
-
-                        // Inject tool call + result into conversation (matches TS pattern)
-                        current_messages.push(LlmChatMessage {
-                            role: ChatRole::Assistant,
-                            content: format!("[Calling web_search(\"{query}\")]"),
-                        });
-                        current_messages.push(LlmChatMessage {
-                            role: ChatRole::User,
-                            content: format!(
-                                "[web_search results for \"{query}\"]\n\n{search_text}\n\nPlease answer the original question based on the search results above."
-                            ),
-                        });
-
-                        let event = EventFrame::new(
-                            "chat",
-                            json!({
-                                "runId": run_id, "sessionKey": session_key,
-                                "seq": seq, "state": "tool_result",
-                                "toolName": "web_search",
-                                "resultCount": search_response.results.len(),
-                            }),
-                        );
-                        seq += 1;
-                        let _ = ws_tx.send(serde_json::to_string(&event).unwrap());
+            // Dispatch: web_search is special (uses Bocha API), others use tool registry
+            let result_text = if call_name == "web_search" && web_search_enabled {
+                let ws_config = resolve_web_search_config(&cfg);
+                let query = args_json
+                    .get("query")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("search");
+                if let Some(ref ws_cfg) = ws_config {
+                    match search_web(query, ws_cfg).await {
+                        Ok(sr) => {
+                            log.info(&format!("web_search returned {} results", sr.results.len()));
+                            format_search_results(&sr)
+                        }
+                        Err(e) => {
+                            log.error(&format!("web_search failed: {e}"));
+                            format!("Web search failed: {e}")
+                        }
                     }
-                    Err(e) => {
-                        log.error(&format!("web_search failed: {e}"));
-                        current_messages.push(LlmChatMessage {
-                            role: ChatRole::User,
-                            content: format!(
-                                "[Web search failed: {e}. Please answer based on your knowledge.]"
-                            ),
-                        });
-                    }
+                } else {
+                    "Web search not configured".to_string()
                 }
-            }
+            } else if let Some(tool) = tool_map.get(call_name.as_str()) {
+                let result = tool.execute(args_json.clone(), &tool_exec_ctx).await;
+                result.content
+            } else {
+                format!("Unknown tool: {call_name}")
+            };
+
+            // Inject tool call + result into conversation (matches TS pattern)
+            current_messages.push(LlmChatMessage {
+                role: ChatRole::Assistant,
+                content: format!("[Calling {call_name}(...)]"),
+            });
+            current_messages.push(LlmChatMessage {
+                role: ChatRole::User,
+                content: format!(
+                    "[Tool result from {call_name}]\n\n{result_text}\n\nPlease continue based on this tool result."
+                ),
+            });
+
+            // Send tool_result event to client
+            let event = EventFrame::new(
+                "chat",
+                json!({
+                    "runId": run_id, "sessionKey": session_key,
+                    "seq": seq, "state": "tool_result",
+                    "toolName": call_name, "toolCallId": call_id,
+                }),
+            );
+            seq += 1;
+            let _ = ws_tx.send(serde_json::to_string(&event).unwrap());
+            any_executed = true;
         }
-        // Continue loop → re-call LLM with search results injected (without tools)
+
+        if !any_executed {
+            // All tool calls were unknown — treat round_text as final
+            if !round_text.is_empty() {
+                full_response = round_text;
+            }
+            break;
+        }
+        // Continue loop → re-call LLM with tool results injected
     }
 
     // ── Step 15: Reply normalization (strip thinking + normalize) ──
@@ -789,6 +814,7 @@ mod tests {
             exec_approvals: ExecApprovalStore::default(),
             dedupe: DedupeCache::default(),
             hook_registry: HookRegistry::from_config(None),
+            agent_store: crate::server::agent_store::AgentStore::default(),
         };
     }
 }

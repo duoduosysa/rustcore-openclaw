@@ -11,5 +11,6 @@ pub mod sanitize;
 pub mod templating;
 pub mod tool_call;
 pub mod tool_exec;
+pub mod tools;
 pub mod tts;
 pub mod web_search;

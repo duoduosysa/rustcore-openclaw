@@ -391,6 +391,7 @@ async fn handle_authenticated_message(
                 exec_approvals: exec_approvals.clone(),
                 dedupe: dedupe.clone(),
                 hook_registry: hook_registry.clone(),
+                agent_store: agent_store.clone(),
             };
 
             // Dispatch through the full pipeline in background
