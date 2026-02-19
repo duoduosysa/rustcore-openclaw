@@ -1,0 +1,94 @@
+/// OpenClaw Plugin Interface (WASI Preview 2)
+///
+/// Defines the ABI between the openclaw-gateway host and WASM plugins.
+/// Matches TypeScript `OpenClawPluginApi` in `src/plugins/types.ts`.
+package openclaw:plugin@0.1.0;
+
+/// Host API — functions the host provides to plugins (imports).
+interface host-api {
+    // ── Logging ──
+    log-info: func(message: string);
+    log-warn: func(message: string);
+    log-error: func(message: string);
+    log-debug: func(message: string);
+
+    // ── Configuration ──
+    /// Returns the plugin-specific config as JSON string.
+    get-plugin-config: func() -> string;
+    /// Returns the full OpenClaw config as JSON string.
+    get-core-config: func() -> string;
+
+    // ── Registration (called during register phase) ──
+    /// Register a messaging channel. channel-json: {id, label, capabilities, ...}
+    register-channel: func(channel-json: string);
+    /// Register a custom Gateway RPC method.
+    register-gateway-method: func(method-name: string);
+    /// Register an Agent tool. tool-json: {name, label, description, parameters}
+    register-tool: func(tool-json: string);
+    /// Register a hook handler for an event.
+    register-hook: func(event-name: string, hook-name: string);
+    /// Register an HTTP route handler.
+    register-http-handler: func(path: string);
+    /// Register a background service.
+    register-service: func(service-id: string);
+    /// Register a CLI sub-command.
+    register-cli-command: func(command-name: string);
+    /// Register a slash command.
+    register-command: func(command-json: string);
+    /// Register an LLM provider. provider-json: {id, label, ...}
+    register-provider: func(provider-json: string);
+
+    // ── Runtime helpers ──
+    /// Send an outbound message to a channel target.
+    /// Returns JSON result {ok, messageId, error?}
+    send-outbound-message: func(channel: string, target: string, text: string) -> string;
+    /// Simplified HTTP request (supplements wasi:http for convenience).
+    /// Returns JSON {status, headers, body}
+    http-request: func(method: string, url: string, headers-json: string, body: string) -> string;
+    /// Resolve a path relative to the user's home/config directory.
+    resolve-path: func(input: string) -> string;
+}
+
+/// Plugin exports — functions the plugin provides to the host.
+interface plugin-exports {
+    /// Return plugin metadata as JSON: {id, name, version, description, kind?}
+    get-metadata: func() -> string;
+
+    /// Called once at load time. Plugin should call host-api register-* functions here.
+    register: func();
+
+    /// Handle a custom Gateway RPC method.
+    /// Returns response JSON.
+    handle-gateway-method: func(method: string, params-json: string) -> string;
+
+    /// Handle an HTTP request routed to this plugin.
+    /// Returns JSON {status, headers-json, body, inbound?}
+    handle-http-request: func(path: string, method: string, headers-json: string, body: string) -> string;
+
+    /// Handle an inbound message from a channel this plugin owns.
+    /// Returns normalized message JSON for the dispatch pipeline.
+    handle-inbound-message: func(message-json: string) -> string;
+
+    /// Handle a hook event.
+    /// Returns JSON result (may be empty).
+    handle-hook: func(event: string, payload-json: string) -> string;
+
+    /// Execute an Agent tool call.
+    /// Returns tool result JSON.
+    handle-tool-call: func(tool-name: string, tool-call-id: string, params-json: string) -> string;
+
+    /// Start a background service.
+    start-service: func(service-id: string);
+
+    /// Stop a background service.
+    stop-service: func(service-id: string);
+
+    /// Called when the plugin is being unloaded. Clean up resources.
+    destroy: func();
+}
+
+/// The combined plugin world.
+world openclaw-plugin {
+    import host-api;
+    export plugin-exports;
+}
