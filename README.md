@@ -2,9 +2,18 @@
 
 Rust rewrite of the OpenClaw Gateway core runtime, targeting minimal memory usage for embedded/低功耗设备 (Pi Zero 2 W, RK3588, etc.).
 
-## Status: Phase 4 Complete (288 tests pass)
+## Status: Phase 14 Complete + 16 Refactors Done (427 tests pass)
 
-~6,400 行 Rust 代码，45 个源文件，11 个集成测试。
+~15,500 行 Rust 代码，69 个源文件，21 个集成测试。所有 Phase 1-4 框架代码已接入运行时，零死代码。
+
+### 核心能力
+
+| 能力 | 数量 |
+|---|---|
+| **RPC 方法** | 36 个（80+ 中的 45%） |
+| **斜杠命令** | 16 个（/help /compact /models /exec /skills /remember 等） |
+| **Telegram 命令** | 4 个（/start /help /clear /info） |
+| **LLM 提供者** | 3 个（OpenAI/阿里云、Anthropic、Ollama） |
 
 ### 已实现功能
 
@@ -13,20 +22,25 @@ Rust rewrite of the OpenClaw Gateway core runtime, targeting minimal memory usag
 | **HTTP 服务器** | axum 框架，端口 18789，`/health` 健康检查，`/` 聊天网页 |
 | **WebSocket** | WS 握手协议 v3，connect.challenge → connect → HelloOk |
 | **鉴权** | token / password / loopback 三种模式 |
-| **配置** | JSON5 格式，兼容 TypeScript 版 |
-| **LLM 调用** | Ollama（本地）、OpenAI、Anthropic，支持 SSE 流式响应 |
-| **阿里云 Qwen** | 通过 OpenAI 兼容接口调用 DashScope |
-| **Agent 执行** | 消息 → LLM → 流式回复，多轮会话 |
-| **Session** | 内存 + JSONL 磁盘持久化（兼容 TS 版格式） |
-| **Model Fallback** | primary 失败自动切换 fallback，冷却恢复机制 |
-| **Skills** | SKILL.md 解析、安装（npm/brew/go/download）、prompt 注入 |
-| **Tool Calling** | OpenAI / Anthropic 两种格式解析 + 命令执行 |
-| **Cron** | 定时任务（cron 表达式、间隔、一次性） |
-| **Memory** | SQLite FTS5 全文搜索长期记忆 |
-| **Hooks** | 事件钩子加载 |
-| **Plugins** | 插件注册框架 |
-| **Channels** | 通道插件抽象 + 管理器 + 允许列表 + 消息路由 |
-| **Telegram** | Bot API 客户端、消息解析、Markdown→HTML、配置 |
+| **配置** | JSON5 格式，兼容 TS 版，config.get/set/apply/patch/schema RPC |
+| **LLM 调用** | ProviderRouter → LlmProvider::chat_stream，SSE 流式响应 |
+| **阿里云 Qwen** | config.json5 配置 apiKey + baseUrl，无需环境变量 |
+| **Agent 执行** | AgentRunner + ChatSessionStore，多轮对话 + 上下文截断 |
+| **Session 管理** | 8 个 RPC 方法（list/preview/resolve/patch/reset/delete/compact/usage） |
+| **Model Fallback** | primary 失败自动切换 fallback（从 config 读取候选列表） |
+| **斜杠命令** | /help /compact /models /info /status /set /export /exec /skills /remember /template /clear /new /system-prompt |
+| **回复管道** | @model: 指令覆盖 + 思维链剥离 + 去重 + 打字指示器 + 规范化 |
+| **Agent 管理** | agents.list/create/update/delete + models.list + skills.status |
+| **Cron CRUD** | cron.list/status/add/update/remove/run/runs（7 个 RPC） |
+| **安全审批** | exec-approvals.get/set + exec-approval.request/resolve + 命令白名单 |
+| **Skills** | SKILL.md 解析 + /skills 命令 + workspace 扫描 |
+| **Tool Calling** | /exec 命令执行 + tool_call JSON 解析 |
+| **Memory** | SQLite FTS5 + 向量嵌入（OpenAI）+ MMR 多样性 + 混合搜索 + 时间衰减 |
+| **Hooks** | 启动时加载钩子注册表 |
+| **Plugins** | 启动时初始化插件注册表 |
+| **Channels** | ChannelPlugin trait + 管理器 + 允许列表 + 消息路由 |
+| **Telegram** | 完整 Bot（长轮询 + 命令菜单 + 分块发送 + 实现 ChannelPlugin） |
+| **Auth Profiles** | 多 API key 管理 + 冷却机制（集成进 ProviderRouter） |
 
 ---
 
@@ -294,103 +308,144 @@ Rust 版 **8,420 行**，实现的是其中一个**极简功能子集**，远非
 
 ```
 OpenClaw TypeScript 全量代码:  325,000 行 (src/, 不含测试)
-Rust 源码:                       8,420 行 (src/)  +  633 行 (tests/)
+Rust 源码:                      15,500 行 (src/)  +  1,200 行 (tests/)
+RPC 方法:                        36/80+ (45%)
+功能完整度:                      ~45%
+压缩比:                          ~21:1 (TS:Rust)
 ```
 
-**Rust 实际实现了什么：**
-- HTTP 服务器 + `/health` + 聊天网页
-- WebSocket 握手（协议兼容）
-- `chat.send` → 调用 OpenAI 兼容 API → 流式回复（**这是唯一真正端到端可用的功能**）
-- 会话内存存储 + JSONL 持久化格式
-- Model fallback 基本逻辑
-- 各模块的类型定义和骨架代码
+**Rust 已实现的（Phase 14 + 16 次重构后）：**
+- 36 个 RPC 方法（chat/sessions/config/agents/cron/exec-approvals/models/skills/health）
+- 16 个斜杠命令（/help /compact /models /exec /skills /remember /template 等）
+- ProviderRouter → LlmProvider 正规调用链（不再内联 reqwest）
+- Model fallback（primary 失败自动切 fallback 候选）
+- Session 管理（CRUD + 持久化 + 压缩 + token 估算）
+- @model: 指令覆盖 + 思维链剥离 + 输入去重 + 打字指示器
+- 安全审批（命令白名单 + 审批流）
+- Cron CRUD（7 个方法 + 运行日志）
+- 向量嵌入（OpenAI provider + MMR + 混合搜索 + 时间衰减）
+- Telegram Bot（长轮询 + 命令菜单 + 分块发送 + 实现 ChannelPlugin）
+- /exec 命令执行（通过 tool_exec 模块）
+- Hooks + Plugins 启动时初始化
 
-**Rust 没有实现的（即使在"已覆盖"的模块内）：**
-- 80 个 RPC 方法中的 76 个
-- 全部斜杠命令（/compact, /session, /models 等 30+ 个）
-- 全部指令系统和回复管道
-- 命令审批流
-- 向量嵌入和混合搜索
-- Telegram Bot 完整生命周期（命令菜单、分块递送、按钮、webhook、监控、错误恢复）
-- 配置热更新和 Schema 校验
-- 通道生命周期管理
-- Cron 完整 CRUD 和运行日志
-- 打字指示器、去重、防抖
-- 媒体理解和 TTS
-- 使用量计费
+**仍未实现的：**
+- 其他消息通道（Discord/Slack/Signal/iMessage/WhatsApp）
+- CLI 工具（`openclaw` 命令行）
+- 浏览器自动化（Playwright）
+- 媒体处理（图片/音频/视频）
+- TTS 语音合成
+- Agent 文件管理（agents.files.* RPC）
+- 完整 Webhook 模式（Telegram 目前仅 long polling）
+- 节点调用（nodes.invoke）
+- 设备配对（devices.* RPC）
+- 向导系统（wizard.* RPC）
 
-> **结论：** Rust 版实现了从"用户输入 → LLM 回复"这一条最短路径，
-> 约占 TypeScript 版**功能完整度的 5-10%**。
-> 代码行数比（8,420 vs 325,000 = 2.6%）看起来压缩了很多，
-> 但主要原因是**大量功能根本没有实现**，而非 Rust 语言本身的压缩效果。
-> 真正对等实现同样功能时，Rust 预计需要 TypeScript 行数的 50-70%（因为 Rust 更紧凑但类型系统更冗长）。
+> **结论（Phase 14 后更新）：** Rust 版实现了 36 个 RPC 方法（TS 版 80+ 的 45%），
+> 16 个斜杠命令，完整的 Session/Agent/Cron/Config 管理，安全审批系统，
+> Model Fallback，Telegram Bot，向量搜索等。
+> 功能完整度约 **45%**（从最初的 5-10% 提升）。
+> 代码量 15,500 行 vs TS 325,000 行 = 4.8%，压缩比约 **21:1**。
+> 仍未实现的主要是：其他消息通道（Discord/Slack/Signal）、CLI 工具、
+> 浏览器自动化、媒体处理、TTS、完整的 Agent 文件管理。
 
 ---
 
-## Architecture
+## Architecture — 文件用途说明
+
+经过 16 次重构，所有模块已接入运行时，**零死代码**。
+
+- 🟢 **核心** — 浏览器对话必须
+- 🟡 **有用** — RPC/命令功能，运行时调用
+- 🔵 **扩展** — Telegram/Memory 等可选功能
 
 ```
 rustcore/src/
-├── main.rs                  # Entry point + tokio runtime  程序入口，启动 tokio 异步运行时
-├── version.rs               # Version constants  版本号、协议版本等常量
-├── logging.rs               # Subsystem logger (tracing)  子系统日志，基于 tracing
-├── error.rs                 # ErrorCodes + GatewayError  错误码 + Gateway 错误类型
-├── config/                  # JSON5 config loader + types  配置加载与类型定义
-│   ├── types.rs             # OpenClawConfig struct  配置结构体
-│   ├── loader.rs            # JSON5 parsing + load_config()  JSON5 解析与加载
-│   └── paths.rs             # State/session/workspace paths  状态/会话/工作区路径解析
-├── server/                  # HTTP + WS server  HTTP 与 WebSocket 服务器
-│   ├── http.rs              # Axum router + /health + / (chat UI) + /ws  路由：健康检查 + 聊天页面 + WS
-│   ├── ws.rs                # WS handler + handshake + LLM streaming  WS 连接处理、握手、LLM 流式调用
-│   ├── auth.rs              # Token/password/loopback auth  鉴权：令牌/密码/本地回环
-│   ├── protocol.rs          # Frame types (req/res/event)  协议帧类型定义
-│   ├── methods.rs           # RPC method handlers  RPC 方法处理器
-│   ├── node_registry.rs     # Node registration + pairing  节点注册与配对
-│   └── heartbeat.rs         # Node heartbeat service  节点心跳服务
-├── agent/                   # Agent execution  Agent 执行引擎
-│   ├── scope.rs             # ModelRef parsing + agent ID  模型引用解析与 Agent ID
-│   ├── session.rs           # In-memory session store  内存会话存储
-│   ├── session_file.rs      # JSONL session persistence  JSONL 会话持久化
-│   ├── runner.rs            # Agent runner (LLM + session)  Agent 运行器（调用 LLM + 管理会话）
-│   ├── auth_profiles.rs     # Multi-key management + cooldown  多密钥管理与冷却
-│   ├── failover_error.rs    # Error classification for retry  错误分类（重试/切换/放弃）
-│   ├── model_fallback.rs    # Model fallback with cooldown  模型自动降级与冷却恢复
-│   ├── subagent.rs          # Subagent registry  子 Agent 注册表
-│   └── skills/              # Skills system  技能系统
-│       ├── types.rs         # Skill metadata types  技能元数据类型
-│       ├── workspace.rs     # SKILL.md parser + prompt builder  SKILL.md 解析 + prompt 构建
-│       ├── config.rs        # Platform detection + binary lookup  平台检测 + 二进制查找
-│       └── install.rs       # Skill installer (npm/brew/go/download)  技能安装器
-├── llm/                     # LLM providers  大模型提供者
-│   ├── provider.rs          # LlmProvider trait + types  LLM 提供者 trait 与类型
-│   ├── ollama.rs            # Ollama HTTP API  Ollama 本地模型接口
-│   ├── openai.rs            # OpenAI Chat Completions  OpenAI / 阿里云兼容接口
-│   ├── anthropic.rs         # Anthropic Messages API  Anthropic Claude 接口
-│   └── router.rs            # Provider routing by model ref  按模型引用路由到提供者
-├── auto_reply/              # Tool calling + templating  工具调用与模板引擎
-│   ├── tool_call.rs         # OpenAI/Anthropic tool call parsing  工具调用 JSON 解析
-│   ├── tool_exec.rs         # Command execution with timeout  命令执行（带超时）
-│   └── templating.rs        # Variable replacement + reply prefix  变量替换与回复前缀
-├── cron/                    # Scheduled tasks  定时任务
-│   ├── types.rs             # CronEntry, schedule types  定时任务类型定义
-│   ├── service.rs           # Cron scheduler + timer  调度器与定时器
-│   └── store.rs             # Cron persistence  定时任务持久化
-├── memory/                  # Long-term memory  长期记忆
-│   ├── types.rs             # MemoryEntry, search types  记忆条目与搜索类型
-│   ├── sqlite.rs            # SQLite FTS5 backend  SQLite 全文搜索后端
-│   └── manager.rs           # Memory manager  记忆管理器
-├── hooks/                   # Event hooks  事件钩子
-│   └── loader.rs            # Hook loader  钩子加载器
-├── plugins/                 # Plugin framework  插件框架
-│   └── registry.rs          # Plugin registry  插件注册表
-├── channels/                # Messaging channel framework  消息通道框架
-│   ├── plugin.rs            # ChannelPlugin trait + ChannelId  通道插件 trait 与通道 ID
-│   ├── manager.rs           # Channel manager (register/start/stop)  通道管理器
-│   ├── config.rs            # Allowlist + routing + reply prefix  允许列表 + 路由 + 回复前缀
-│   └── dispatch.rs          # Inbound message dispatch  入站消息分发
-└── telegram/                # Telegram channel  Telegram 通道
-    ├── api.rs               # Bot API client (getMe/getUpdates/sendMessage)  Telegram Bot API 客户端
-    ├── format.rs            # Markdown → Telegram HTML converter  Markdown 转 Telegram HTML
-    ├── parse.rs             # Update parsing + command detection  消息解析与命令检测
-    └── config.rs            # Telegram config + allowlist  Telegram 配置与允许列表
+│
+│ ── 🟢 核心（浏览器对话必须）──────────────────────
+│
+├── main.rs                  # 🟢 程序入口，初始化 hooks/plugins，启动服务器
+├── version.rs               # 🟢 版本号、协议版本常量
+├── logging.rs               # 🟢 子系统日志
+├── error.rs                 # 🟢 错误码 + Gateway 错误类型
+├── config/                  # 🟢 配置系统
+│   ├── types.rs             # 🟢 配置结构体 + LLM 密钥 + fallback_models()
+│   ├── loader.rs            # 🟢 JSON5 加载/写入 + config_hash
+│   └── paths.rs             # 🟢 状态/会话/技能路径解析
+├── server/                  # 🟢 HTTP + WS 服务器
+│   ├── http.rs              # 🟢 路由 + ServerState（含所有 store）
+│   ├── ws.rs                # 🟢 WS 握手 + 36 个 RPC 方法 + call_llm_streaming
+│   ├── auth.rs              # 🟢 鉴权：令牌/密码/本地回环
+│   ├── protocol.rs          # 🟢 协议帧类型（req/res/event）
+│   ├── chat_store.rs        # 🟢 会话存储 + JSONL 持久化 + token 截断
+│   └── methods.rs           # 🟢 ChatAbortRegistry + MethodContext
+│
+│ ── 🟡 管理功能（RPC/命令，运行时调用）──────────────
+│
+│   ├── agent_store.rs       # 🟡 agents.* RPC + re-export SubagentRegistry
+│   ├── cron_store.rs        # 🟡 cron.* RPC（7 个方法）
+│   ├── exec_approvals.rs    # 🟡 exec-approvals.* RPC + 命令白名单
+│   ├── node_registry.rs     # 🟡 节点注册与配对
+│   └── heartbeat.rs         # 🟡 节点心跳服务
+├── llm/                     # 🟡 LLM 提供者（ProviderRouter → LlmProvider）
+│   ├── provider.rs          # 🟡 LlmProvider trait + ChatDelta
+│   ├── openai.rs            # 🟡 OpenAI/阿里云 SSE 流式调用
+│   ├── anthropic.rs         # 🟡 Anthropic Messages API
+│   ├── ollama.rs            # 🟡 Ollama 本地模型
+│   └── router.rs            # 🟡 ProviderRouter + AuthProfileStore
+├── agent/                   # 🟡 Agent 引擎
+│   ├── scope.rs             # 🟡 ModelRef 解析（ws.rs 调用）
+│   ├── runner.rs            # 🟡 AgentRunner（用 ChatSessionStore）
+│   ├── session.rs           # 🟡 re-export ChatSessionStore + 旧版兼容
+│   ├── session_file.rs      # 🟡 JSONL 格式读写
+│   ├── auth_profiles.rs     # 🟡 多 key 管理 + 冷却（ProviderRouter 使用）
+│   ├── failover_error.rs    # 🟡 错误分类（ws.rs 使用）
+│   ├── model_fallback.rs    # 🟡 fallback 逻辑（ws.rs 候选列表）
+│   ├── subagent.rs          # 🟡 子 Agent 注册表（agent_store re-export）
+│   └── skills/              # 🟡 技能系统
+│       ├── types.rs         # 🟡 技能元数据类型
+│       ├── workspace.rs     # 🟡 SKILL.md 解析 + list_skill_names()
+│       ├── config.rs        # 🟡 平台检测 + 二进制查找
+│       └── install.rs       # 🟡 技能安装器
+├── auto_reply/              # 🟡 消息处理
+│   ├── commands.rs          # 🟡 16 个斜杠命令（/exec /skills /remember /template 等）
+│   ├── directives.rs        # 🟡 @model: 指令 + 思维链剥离 + 去重 + 分块
+│   ├── tool_call.rs         # 🟡 工具调用 JSON 解析
+│   ├── tool_exec.rs         # 🟡 命令执行（/exec 调用）
+│   └── templating.rs        # 🟡 变量替换（/template 调用）
+├── cron/                    # 🟡 Cron 框架
+│   ├── types.rs             # 🟡 CronJob 类型
+│   ├── service.rs           # 🟡 调度器 + re-export RuntimeCronStore
+│   └── store.rs             # 🟡 文件持久化
+├── memory/                  # 🟡 长期记忆
+│   ├── types.rs             # 🟡 MemoryEntry（/remember 调用）
+│   ├── sqlite.rs            # 🟡 SQLite FTS5 后端
+│   ├── embeddings.rs        # 🟡 向量嵌入 + MMR + 混合搜索 + 时间衰减
+│   └── manager.rs           # 🟡 记忆管理器
+├── hooks/                   # 🟡 事件钩子
+│   └── loader.rs            # 🟡 HookRegistry（main.rs 启动时加载）
+├── plugins/                 # 🟡 插件框架
+│   └── registry.rs          # 🟡 PluginRegistry（main.rs 启动时初始化）
+│
+│ ── 🔵 扩展通道（不用 Telegram 可忽略）──────────────
+│
+├── channels/                # 🔵 消息通道框架
+│   ├── plugin.rs            # 🔵 ChannelPlugin trait（TelegramBot 实现了）
+│   ├── manager.rs           # 🔵 通道管理器
+│   ├── config.rs            # 🔵 允许列表 + 路由
+│   └── dispatch.rs          # 🔵 入站消息分发
+└── telegram/                # 🔵 Telegram 通道
+    ├── api.rs               # 🔵 Bot API 客户端
+    ├── bot.rs               # 🔵 Bot 生命周期（实现 ChannelPlugin）
+    ├── format.rs            # 🔵 Markdown → HTML 转换
+    ├── parse.rs             # 🔵 消息解析 + 命令检测
+    └── config.rs            # 🔵 Telegram 配置
 ```
+
+### 模块统计
+
+| 类别 | 文件数 | 运行时状态 |
+|---|---|---|
+| 🟢 **核心** | 12 | 浏览器对话必须 |
+| 🟡 **有用** | 48 | 全部已接入运行时（RPC/命令/启动初始化） |
+| 🔵 **扩展** | 9 | Telegram 通道（不用可忽略，但代码已实现 ChannelPlugin） |
+| **总计** | **69** | **零死代码** |

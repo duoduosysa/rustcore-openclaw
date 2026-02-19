@@ -3,10 +3,11 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 use crate::agent::auth_profiles::AuthProfileStore;
-use crate::agent::failover_error::{classify_failover_reason, FailoverAction};
+use crate::agent::failover_error::{FailoverAction, classify_failover_reason};
 use crate::agent::scope::ModelRef;
-use crate::agent::session::SessionStore;
-use crate::llm::provider::{ChatDelta, ChatMessage, ChatOptions, ChatResponse, LlmError, LlmProvider};
+use crate::llm::provider::{
+    ChatDelta, ChatMessage, ChatOptions, ChatResponse, LlmError, LlmProvider,
+};
 use crate::logging::create_subsystem_logger;
 
 /// A fallback candidate (model ref + provider instance).
@@ -51,10 +52,18 @@ pub async fn run_with_model_fallback(
         };
 
         // First attempt
-        match candidate.provider.chat(messages.clone(), opts.clone()).await {
+        match candidate
+            .provider
+            .chat(messages.clone(), opts.clone())
+            .await
+        {
             Ok(response) => {
                 if idx > 0 {
-                    log.info(&format!("fallback succeeded on candidate {} ({})", idx + 1, model_str));
+                    log.info(&format!(
+                        "fallback succeeded on candidate {} ({})",
+                        idx + 1,
+                        model_str
+                    ));
                 }
                 return Ok((response, idx));
             }
@@ -62,7 +71,10 @@ pub async fn run_with_model_fallback(
                 let reason = classify_failover_reason(&err);
                 log.warn(&format!(
                     "candidate {} ({}) failed: {} [{}]",
-                    idx + 1, model_str, err.message, reason.category
+                    idx + 1,
+                    model_str,
+                    err.message,
+                    reason.category
                 ));
 
                 match reason.action {
@@ -78,10 +90,13 @@ pub async fn run_with_model_fallback(
                             Err(retry_err) => {
                                 log.warn(&format!(
                                     "retry on candidate {} failed: {}",
-                                    idx + 1, retry_err.message
+                                    idx + 1,
+                                    retry_err.message
                                 ));
                                 // Apply cooldown if auth store available
-                                if let (Some(store), Some(profile_id)) = (auth_store, &candidate.profile_id) {
+                                if let (Some(store), Some(profile_id)) =
+                                    (auth_store, &candidate.profile_id)
+                                {
                                     store.set_cooldown(profile_id, &reason.category).await;
                                 }
                                 last_error = Some(retry_err);
@@ -90,7 +105,8 @@ pub async fn run_with_model_fallback(
                     }
                     FailoverAction::SwitchAndCooldown => {
                         // Apply cooldown and move to next
-                        if let (Some(store), Some(profile_id)) = (auth_store, &candidate.profile_id) {
+                        if let (Some(store), Some(profile_id)) = (auth_store, &candidate.profile_id)
+                        {
                             store.set_cooldown(profile_id, &reason.category).await;
                         }
                         last_error = Some(err);
@@ -136,10 +152,17 @@ pub async fn run_with_model_fallback_stream(
             ..Default::default()
         };
 
-        match candidate.provider.chat_stream(messages.clone(), opts, tx.clone()).await {
+        match candidate
+            .provider
+            .chat_stream(messages.clone(), opts, tx.clone())
+            .await
+        {
             Ok(()) => {
                 if idx > 0 {
-                    log.info(&format!("fallback stream succeeded on candidate {}", idx + 1));
+                    log.info(&format!(
+                        "fallback stream succeeded on candidate {}",
+                        idx + 1
+                    ));
                 }
                 return Ok(idx);
             }
@@ -147,7 +170,10 @@ pub async fn run_with_model_fallback_stream(
                 let reason = classify_failover_reason(&err);
                 log.warn(&format!(
                     "stream candidate {} ({}) failed: {} [{}]",
-                    idx + 1, model_str, err.message, reason.category
+                    idx + 1,
+                    model_str,
+                    err.message,
+                    reason.category
                 ));
 
                 if reason.action == FailoverAction::NoRetry {
@@ -183,55 +209,96 @@ mod tests {
     }
 
     impl LlmProvider for FailingProvider {
-        fn name(&self) -> &str { &self.name }
-        fn chat(&self, _: Vec<ChatMessage>, _: ChatOptions,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ChatResponse, LlmError>> + Send + '_>> {
+        fn name(&self) -> &str {
+            &self.name
+        }
+        fn chat(
+            &self,
+            _: Vec<ChatMessage>,
+            _: ChatOptions,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<ChatResponse, LlmError>> + Send + '_>,
+        > {
             let msg = self.error_msg.clone();
             let retryable = self.retryable;
             Box::pin(async move {
-                Err(LlmError { message: msg, retryable })
+                Err(LlmError {
+                    message: msg,
+                    retryable,
+                })
             })
         }
-        fn chat_stream(&self, _: Vec<ChatMessage>, _: ChatOptions, _: mpsc::UnboundedSender<ChatDelta>,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), LlmError>> + Send + '_>> {
+        fn chat_stream(
+            &self,
+            _: Vec<ChatMessage>,
+            _: ChatOptions,
+            _: mpsc::UnboundedSender<ChatDelta>,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), LlmError>> + Send + '_>>
+        {
             let msg = self.error_msg.clone();
             let retryable = self.retryable;
             Box::pin(async move {
-                Err(LlmError { message: msg, retryable })
+                Err(LlmError {
+                    message: msg,
+                    retryable,
+                })
             })
         }
     }
 
     struct SuccessProvider;
     impl LlmProvider for SuccessProvider {
-        fn name(&self) -> &str { "success" }
-        fn chat(&self, _: Vec<ChatMessage>, _: ChatOptions,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ChatResponse, LlmError>> + Send + '_>> {
-            Box::pin(async { Ok(ChatResponse { content: "ok".into(), model: "test".into() }) })
+        fn name(&self) -> &str {
+            "success"
         }
-        fn chat_stream(&self, _: Vec<ChatMessage>, _: ChatOptions, tx: mpsc::UnboundedSender<ChatDelta>,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), LlmError>> + Send + '_>> {
+        fn chat(
+            &self,
+            _: Vec<ChatMessage>,
+            _: ChatOptions,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<ChatResponse, LlmError>> + Send + '_>,
+        > {
+            Box::pin(async {
+                Ok(ChatResponse {
+                    content: "ok".into(),
+                    model: "test".into(),
+                })
+            })
+        }
+        fn chat_stream(
+            &self,
+            _: Vec<ChatMessage>,
+            _: ChatOptions,
+            tx: mpsc::UnboundedSender<ChatDelta>,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), LlmError>> + Send + '_>>
+        {
             Box::pin(async move {
-                let _ = tx.send(ChatDelta { content: "ok".into(), done: true });
+                let _ = tx.send(ChatDelta {
+                    content: "ok".into(),
+                    done: true,
+                });
                 Ok(())
             })
         }
     }
 
     fn msg(text: &str) -> Vec<ChatMessage> {
-        vec![ChatMessage { role: ChatRole::User, content: text.to_string() }]
+        vec![ChatMessage {
+            role: ChatRole::User,
+            content: text.to_string(),
+        }]
     }
 
     #[tokio::test]
     async fn first_candidate_succeeds() {
-        let candidates = vec![
-            FallbackCandidate {
-                model_ref: ModelRef::parse("test/model").unwrap(),
-                provider: Arc::new(SuccessProvider),
-                profile_id: None,
-            },
-        ];
-        let (resp, idx) = run_with_model_fallback(candidates, msg("hi"), None).await.unwrap();
+        let candidates = vec![FallbackCandidate {
+            model_ref: ModelRef::parse("test/model").unwrap(),
+            provider: Arc::new(SuccessProvider),
+            profile_id: None,
+        }];
+        let (resp, idx) = run_with_model_fallback(candidates, msg("hi"), None)
+            .await
+            .unwrap();
         assert_eq!(resp.content, "ok");
         assert_eq!(idx, 0);
     }
@@ -254,7 +321,9 @@ mod tests {
                 profile_id: None,
             },
         ];
-        let (resp, idx) = run_with_model_fallback(candidates, msg("hi"), None).await.unwrap();
+        let (resp, idx) = run_with_model_fallback(candidates, msg("hi"), None)
+            .await
+            .unwrap();
         assert_eq!(resp.content, "ok");
         assert_eq!(idx, 1); // Second candidate succeeded
     }

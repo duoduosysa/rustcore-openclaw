@@ -30,6 +30,12 @@ impl ModelRef {
     }
 }
 
+impl std::fmt::Display for ModelRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.provider, self.model)
+    }
+}
+
 /// Resolve the default agent ID from config.
 /// Matches TypeScript `resolveDefaultAgentId` in `src/agents/agent-scope.ts`.
 /// Returns the ID of the agent marked as default, or the first agent, or "default".
@@ -62,7 +68,11 @@ pub fn resolve_fallback_model_refs(config: &OpenClawConfig) -> Vec<ModelRef> {
 
     if let Some(agents) = &config.agents {
         if let Some(defaults) = &agents.defaults {
-            if let Some(AgentModelConfig::Detailed { fallbacks: Some(fb), .. }) = &defaults.model {
+            if let Some(AgentModelConfig::Detailed {
+                fallbacks: Some(fb),
+                ..
+            }) = &defaults.model
+            {
                 for s in fb {
                     if let Some(mr) = ModelRef::parse(s) {
                         fallbacks.push(mr);

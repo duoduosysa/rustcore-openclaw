@@ -58,7 +58,7 @@ impl ChatAbortRegistry {
 
 /// Shared context for method handlers.
 pub struct MethodContext {
-    pub session_store: SessionStore,
+    pub chat_store: crate::server::chat_store::ChatSessionStore,
     pub provider: Arc<dyn LlmProvider>,
     pub model_ref: ModelRef,
     pub system_prompt: Option<String>,
@@ -107,7 +107,7 @@ pub async fn handle_chat_send(
     let cancel_token = ctx.abort_registry.register(&run_id).await;
 
     let runner = AgentRunner {
-        session_store: ctx.session_store.clone(),
+        chat_store: ctx.chat_store.clone(),
         provider: ctx.provider.clone(),
         model_ref: ctx.model_ref.clone(),
         system_prompt: ctx.system_prompt.clone(),
@@ -144,7 +144,7 @@ pub async fn handle_chat_send(
 
         // Run the agent (with cancellation support)
         tokio::select! {
-            result = runner.run_stream(&session_key, &message, delta_tx) => {
+            result = runner.run_stream(&session_key, delta_tx) => {
                 match result {
                     Ok(_) => {
                         log.debug(&format!("chat.send completed run={run_id_clone}"));
@@ -226,12 +226,12 @@ pub async fn handle_chat_history(
         .and_then(|v| v.as_str())
         .unwrap_or("default");
 
-    let messages = ctx.session_store.get_messages(session_key).await;
+    let messages = ctx.chat_store.get_messages(session_key).await;
 
     let history: Vec<serde_json::Value> = messages
         .iter()
         .map(|m| {
-            json!({
+            serde_json::json!({
                 "role": m.role,
                 "content": m.content,
             })

@@ -59,6 +59,38 @@ pub fn load_config() -> Result<OpenClawConfig, GatewayError> {
     load_config_from_path(&path)
 }
 
+/// Read the raw config file content as a string.
+pub fn read_config_raw() -> Result<String, GatewayError> {
+    let path = resolve_config_path();
+    if !path.exists() {
+        return Ok(String::new());
+    }
+    std::fs::read_to_string(&path).map_err(|e| GatewayError::Config(format!("read config: {e}")))
+}
+
+/// Write raw config content to the config file.
+/// Validates the content is parseable before writing.
+pub fn save_config_raw(content: &str) -> Result<(), GatewayError> {
+    // Validate first
+    parse_config_str(content)?;
+
+    let path = resolve_config_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| GatewayError::Config(format!("create config dir: {e}")))?;
+    }
+    std::fs::write(&path, content).map_err(|e| GatewayError::Config(format!("write config: {e}")))
+}
+
+/// Compute a simple hash of config content for optimistic concurrency (baseHash).
+pub fn config_hash(content: &str) -> String {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    content.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

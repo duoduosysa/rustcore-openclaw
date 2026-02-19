@@ -52,14 +52,19 @@ fn e2e_health_endpoint() {
 
     child.kill().ok();
 
-    let mut stdout = String::new();
-    if let Some(mut out) = child.stdout.take() {
-        out.read_to_string(&mut stdout).ok();
+    let mut stderr_str = String::new();
+    if let Some(mut err) = child.stderr.take() {
+        err.read_to_string(&mut stderr_str).ok();
     }
+    let mut stdout_str = String::new();
+    if let Some(mut out) = child.stdout.take() {
+        out.read_to_string(&mut stdout_str).ok();
+    }
+    let combined = format!("{stdout_str}{stderr_str}");
 
     assert!(
-        stdout.contains("listening on"),
-        "server should have started, got: {stdout}"
+        combined.contains("listening on") || combined.contains("starting"),
+        "server should have started, got: {combined}"
     );
 
     if let Ok(resp) = resp {

@@ -8,6 +8,8 @@ use uuid::Uuid;
 use crate::cron::types::*;
 use crate::logging::create_subsystem_logger;
 
+pub use crate::server::cron_store::CronStore as RuntimeCronStore;
+
 /// Cron service — manages scheduled jobs.
 /// Matches TypeScript `src/cron/service.ts`.
 #[derive(Clone)]

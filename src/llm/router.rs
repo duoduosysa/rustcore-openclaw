@@ -11,40 +11,54 @@ use crate::llm::provider::LlmProvider;
 /// `src/agents/model-fallback.ts`.
 pub struct ProviderRouter {
     providers: HashMap<String, Box<dyn LlmProvider>>,
+    /// Auth profile store for multi-key rotation (used by failover).
+    pub auth_store: crate::agent::auth_profiles::AuthProfileStore,
 }
 
 impl ProviderRouter {
-    /// Build a router from environment/config.
-    /// Automatically registers providers based on available API keys.
+    /// Build a router from environment variables only.
     pub fn from_env() -> Self {
+        let cfg = crate::config::types::OpenClawConfig::default();
+        Self::from_config(&cfg)
+    }
+
+    /// Build a router from config + env vars.
+    /// Config takes priority over env vars for API keys and base URLs.
+    /// Matches TypeScript provider resolution in `src/agents/model-fallback.ts`.
+    pub fn from_config(config: &crate::config::types::OpenClawConfig) -> Self {
         let mut providers: HashMap<String, Box<dyn LlmProvider>> = HashMap::new();
 
         // Ollama is always available (local)
-        let ollama_url = std::env::var("OLLAMA_HOST").ok();
+        let ollama_url = config.resolve_base_url("ollama");
         providers.insert(
             "ollama".to_string(),
-            Box::new(OllamaProvider::new(ollama_url.as_deref())),
+            Box::new(OllamaProvider::new(Some(&ollama_url))),
         );
 
-        // OpenAI if key is set
-        if let Ok(key) = std::env::var("OPENAI_API_KEY") {
-            let base_url = std::env::var("OPENAI_BASE_URL").ok();
+        // OpenAI (also covers 阿里云 DashScope and other compatible APIs)
+        if let Some(key) = config.resolve_api_key("openai") {
+            let base_url = config.resolve_base_url("openai");
             providers.insert(
                 "openai".to_string(),
-                Box::new(OpenAiProvider::new(&key, base_url.as_deref())),
+                Box::new(OpenAiProvider::new(&key, Some(&base_url))),
             );
         }
 
-        // Anthropic if key is set
-        if let Ok(key) = std::env::var("ANTHROPIC_API_KEY") {
-            let base_url = std::env::var("ANTHROPIC_BASE_URL").ok();
+        // Anthropic
+        if let Some(key) = config.resolve_api_key("anthropic") {
+            let base_url = config.resolve_base_url("anthropic");
             providers.insert(
                 "anthropic".to_string(),
-                Box::new(AnthropicProvider::new(&key, base_url.as_deref())),
+                Box::new(AnthropicProvider::new(&key, Some(&base_url))),
             );
         }
 
-        Self { providers }
+        Self {
+            providers,
+            auth_store: crate::agent::auth_profiles::AuthProfileStore::new(
+                std::time::Duration::from_secs(60),
+            ),
+        }
     }
 
     /// Get the provider for a given model ref.

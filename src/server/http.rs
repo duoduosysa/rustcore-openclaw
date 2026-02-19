@@ -12,8 +12,15 @@ use tokio::net::TcpListener;
 
 use crate::config::types::OpenClawConfig;
 use crate::error::GatewayError;
+use crate::llm::router::ProviderRouter;
 use crate::logging::create_subsystem_logger;
+use crate::server::agent_store::AgentStore;
 use crate::server::auth::{ResolvedGatewayAuth, resolve_gateway_auth};
+use crate::server::chat_store::ChatSessionStore;
+use crate::server::cron_store::CronStore;
+use crate::server::exec_approvals::ExecApprovalStore;
+use crate::server::methods::ChatAbortRegistry;
+use crate::server::node_registry::NodeRegistry;
 use crate::server::ws::{ClientRegistry, handle_ws_connection};
 use crate::version;
 
@@ -24,6 +31,12 @@ pub struct ServerState {
     pub auth: ResolvedGatewayAuth,
     pub started_at: Instant,
     pub clients: ClientRegistry,
+    pub chat_store: ChatSessionStore,
+    pub abort_registry: ChatAbortRegistry,
+    pub agent_store: AgentStore,
+    pub cron_store: CronStore,
+    pub exec_approvals: ExecApprovalStore,
+    pub provider_router: Arc<ProviderRouter>,
 }
 
 /// Create the axum Router with all HTTP + WS routes.
@@ -156,7 +169,20 @@ async fn ws_upgrade_handler(
     ws: WebSocketUpgrade,
     State(state): State<ServerState>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_ws_connection(socket, state.auth, state.clients, None))
+    ws.on_upgrade(move |socket| {
+        handle_ws_connection(
+            socket,
+            state.auth,
+            state.clients,
+            state.chat_store,
+            state.abort_registry,
+            state.agent_store,
+            state.cron_store,
+            state.exec_approvals,
+            state.provider_router.clone(),
+            None,
+        )
+    })
 }
 
 /// Health endpoint handler.
@@ -183,11 +209,32 @@ pub async fn start_http_server(config: OpenClawConfig) -> Result<(), GatewayErro
     })?;
 
     let auth = resolve_gateway_auth(&config);
+
+    // Initialize chat session store with persistence directory
+    let sessions_dir = crate::config::paths::resolve_sessions_dir();
+    let chat_store = ChatSessionStore::with_dir(sessions_dir);
+
+    // Load existing sessions from disk
+    let loaded = chat_store.load_all().await;
+    if loaded > 0 {
+        log.info(&format!("loaded {loaded} sessions from disk"));
+    }
+
+    let agent_store = AgentStore::default();
+    agent_store.init_from_config(&config).await;
+    let provider_router = Arc::new(ProviderRouter::from_config(&config));
+
     let state = ServerState {
         config: Arc::new(config),
         auth,
         started_at: Instant::now(),
         clients: ClientRegistry::default(),
+        chat_store,
+        abort_registry: ChatAbortRegistry::default(),
+        agent_store,
+        cron_store: CronStore::default(),
+        exec_approvals: ExecApprovalStore::default(),
+        provider_router,
     };
 
     let app = create_router(state);
@@ -251,6 +298,12 @@ mod tests {
             auth,
             started_at: Instant::now(),
             clients: ClientRegistry::default(),
+            chat_store: ChatSessionStore::default(),
+            abort_registry: ChatAbortRegistry::default(),
+            agent_store: AgentStore::default(),
+            cron_store: CronStore::default(),
+            exec_approvals: ExecApprovalStore::default(),
+            provider_router: Arc::new(ProviderRouter::from_env()),
         }
     }
 

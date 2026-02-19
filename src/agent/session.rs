@@ -1,3 +1,10 @@
+/// Session management — canonical implementation is in `server::chat_store::ChatSessionStore`.
+/// This module re-exports it for backward compatibility with `agent::runner` and other consumers.
+///
+/// The old `SessionStore` type is preserved as a type alias.
+/// New code should use `crate::server::chat_store::ChatSessionStore` directly.
+pub use crate::server::chat_store::ChatSessionStore;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -8,10 +15,8 @@ use crate::agent::session_file;
 use crate::llm::provider::{ChatMessage, ChatRole};
 use crate::logging::create_subsystem_logger;
 
-/// Session store with optional disk persistence.
-/// Phase 1: in-memory only (persist_dir = None).
-/// Phase 2: auto-persist to disk (persist_dir = Some).
-/// Matches TypeScript SessionManager concept in `src/agents/session-dirs.ts`.
+/// Legacy SessionStore — kept for backward compatibility with methods.rs and tests.
+/// New code should use ChatSessionStore instead.
 #[derive(Clone)]
 pub struct SessionStore {
     sessions: Arc<RwLock<HashMap<String, Session>>>,
@@ -27,7 +32,6 @@ impl Default for SessionStore {
     }
 }
 
-/// A single chat session.
 #[derive(Debug, Clone)]
 pub struct Session {
     pub key: String,

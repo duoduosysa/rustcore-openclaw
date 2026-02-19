@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::agent::skills::types::{SkillEntry, SkillInvocationPolicy, SkillMetadata, SkillSnapshot};
+use crate::agent::skills::types::{
+    SkillEntry, SkillInvocationPolicy, SkillMetadata, SkillSnapshot,
+};
 
 /// Parse SKILL.md frontmatter (YAML-like key: value block between --- delimiters).
 /// Matches TypeScript `parseFrontmatter` in `src/agents/skills/frontmatter.ts`.
@@ -59,17 +61,20 @@ pub fn load_skill_entry(file_path: &Path) -> Result<SkillEntry, String> {
         .map_err(|e| format!("read {}: {e}", file_path.display()))?;
 
     let frontmatter = parse_frontmatter(&content);
-    let name = frontmatter.get("name")
+    let name = frontmatter
+        .get("name")
         .cloned()
         .or_else(|| {
-            file_path.parent()
+            file_path
+                .parent()
                 .and_then(|p| p.file_name())
                 .and_then(|n| n.to_str())
                 .map(|s| s.to_string())
         })
         .unwrap_or_else(|| "unknown".to_string());
 
-    let description = frontmatter.get("description")
+    let description = frontmatter
+        .get("description")
         .cloned()
         .unwrap_or_else(|| extract_description(&content));
 
@@ -118,6 +123,16 @@ pub fn load_skill_entries(dir: &Path) -> Vec<SkillEntry> {
     entries
 }
 
+/// List skill names from the default agent workspace.
+/// Returns an empty vec if no skills directory exists.
+pub fn list_skill_names() -> Vec<String> {
+    let skills_dir = crate::config::paths::resolve_skills_dir();
+    load_skill_entries(&skills_dir)
+        .iter()
+        .map(|s| s.name.clone())
+        .collect()
+}
+
 /// Build the skills prompt text for injection into the system prompt.
 /// Matches TypeScript `buildWorkspaceSkillsPrompt` in `src/agents/skills/workspace.ts`.
 pub fn build_skills_prompt(snapshot: &SkillSnapshot) -> String {
@@ -130,7 +145,9 @@ pub fn build_skills_prompt(snapshot: &SkillSnapshot) -> String {
         if skill.invocation.disable_model_invocation {
             continue;
         }
-        let emoji = skill.metadata.as_ref()
+        let emoji = skill
+            .metadata
+            .as_ref()
             .and_then(|m| m.emoji.as_deref())
             .unwrap_or("🔧");
         lines.push(format!("- {} {}: {}", emoji, skill.name, skill.description));
@@ -168,10 +185,12 @@ fn resolve_metadata(frontmatter: &HashMap<String, String>) -> Option<SkillMetada
 
 fn resolve_invocation_policy(frontmatter: &HashMap<String, String>) -> SkillInvocationPolicy {
     SkillInvocationPolicy {
-        user_invocable: frontmatter.get("user-invocable")
+        user_invocable: frontmatter
+            .get("user-invocable")
             .map(|v| v != "false")
             .unwrap_or(true),
-        disable_model_invocation: frontmatter.get("disable-model-invocation")
+        disable_model_invocation: frontmatter
+            .get("disable-model-invocation")
             .map(|v| v == "true")
             .unwrap_or(false),
     }
@@ -184,7 +203,8 @@ mod tests {
 
     #[test]
     fn parse_frontmatter_basic() {
-        let content = "---\nname: web-search\ndescription: Search the web\nemoji: 🔍\n---\nBody text here.";
+        let content =
+            "---\nname: web-search\ndescription: Search the web\nemoji: 🔍\n---\nBody text here.";
         let fm = parse_frontmatter(content);
         assert_eq!(fm.get("name").unwrap(), "web-search");
         assert_eq!(fm.get("description").unwrap(), "Search the web");
@@ -216,7 +236,10 @@ mod tests {
         let entry = load_skill_entry(&skill_file).unwrap();
         assert_eq!(entry.name, "web-search");
         assert_eq!(entry.description, "Search the web");
-        assert_eq!(entry.metadata.as_ref().unwrap().emoji.as_deref(), Some("🔍"));
+        assert_eq!(
+            entry.metadata.as_ref().unwrap().emoji.as_deref(),
+            Some("🔍")
+        );
     }
 
     #[test]
@@ -236,19 +259,17 @@ mod tests {
     #[test]
     fn build_skills_prompt_formats() {
         let snapshot = SkillSnapshot {
-            skills: vec![
-                SkillEntry {
-                    name: "web-search".to_string(),
-                    description: "Search the web".to_string(),
-                    file_path: String::new(),
-                    frontmatter: HashMap::new(),
-                    metadata: Some(SkillMetadata {
-                        emoji: Some("🔍".to_string()),
-                        ..Default::default()
-                    }),
-                    invocation: SkillInvocationPolicy::default(),
-                },
-            ],
+            skills: vec![SkillEntry {
+                name: "web-search".to_string(),
+                description: "Search the web".to_string(),
+                file_path: String::new(),
+                frontmatter: HashMap::new(),
+                metadata: Some(SkillMetadata {
+                    emoji: Some("🔍".to_string()),
+                    ..Default::default()
+                }),
+                invocation: SkillInvocationPolicy::default(),
+            }],
         };
         let prompt = build_skills_prompt(&snapshot);
         assert!(prompt.contains("Available skills:"));
@@ -264,19 +285,17 @@ mod tests {
     #[test]
     fn disabled_skills_excluded_from_prompt() {
         let snapshot = SkillSnapshot {
-            skills: vec![
-                SkillEntry {
-                    name: "hidden".to_string(),
-                    description: "Hidden skill".to_string(),
-                    file_path: String::new(),
-                    frontmatter: HashMap::new(),
-                    metadata: None,
-                    invocation: SkillInvocationPolicy {
-                        user_invocable: true,
-                        disable_model_invocation: true,
-                    },
+            skills: vec![SkillEntry {
+                name: "hidden".to_string(),
+                description: "Hidden skill".to_string(),
+                file_path: String::new(),
+                frontmatter: HashMap::new(),
+                metadata: None,
+                invocation: SkillInvocationPolicy {
+                    user_invocable: true,
+                    disable_model_invocation: true,
                 },
-            ],
+            }],
         };
         assert!(build_skills_prompt(&snapshot).is_empty());
     }

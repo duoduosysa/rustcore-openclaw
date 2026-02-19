@@ -174,6 +174,21 @@ impl OpenClawConfig {
         }
     }
 
+    /// Resolve fallback model refs from config.
+    /// Only available when using Detailed model config format.
+    pub fn fallback_models(&self) -> Vec<String> {
+        let agents = match &self.agents {
+            Some(a) => a,
+            None => return vec![],
+        };
+        if let Some(defaults) = &agents.defaults {
+            if let Some(AgentModelConfig::Detailed { fallbacks, .. }) = &defaults.model {
+                return fallbacks.clone().unwrap_or_default();
+            }
+        }
+        vec![]
+    }
+
     /// Resolve the primary model ref string (e.g. "ollama/qwen3-coder:32b").
     pub fn primary_model(&self) -> Option<String> {
         let agents = self.agents.as_ref()?;

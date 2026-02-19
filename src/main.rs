@@ -37,6 +37,15 @@ async fn main() {
         }
     };
 
+    // Initialize hooks and plugins (Phase 3 frameworks, now wired in)
+    let hook_registry = hooks::loader::HookRegistry::from_config(None);
+    let hook_count = hook_registry.count();
+    if hook_count > 0 {
+        log.info(&format!("loaded {hook_count} hooks"));
+    }
+    let plugin_registry = plugins::registry::PluginRegistry::default();
+    log.debug(&format!("plugin registry initialized"));
+
     if let Err(e) = server::http::start_http_server(cfg).await {
         log.error(&format!("server error: {e}"));
         std::process::exit(1);
