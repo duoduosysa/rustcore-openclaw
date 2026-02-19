@@ -82,12 +82,29 @@ pub struct AgentDefaultsConfig {
     pub model: Option<AgentModelConfig>,
 }
 
+/// LLM provider credentials config.
+/// Allows API keys and base URLs to be set in config.json5 instead of env vars.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmProviderConfig {
+    pub api_key: Option<String>,
+    pub base_url: Option<String>,
+}
+
+/// LLM config section.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LlmConfig {
+    pub openai: Option<LlmProviderConfig>,
+    pub anthropic: Option<LlmProviderConfig>,
+    pub ollama: Option<LlmProviderConfig>,
+}
+
 /// Top-level OpenClaw config matching TypeScript `OpenClawConfig` in `src/config/types.openclaw.ts`.
-/// MVP subset — only fields needed for Phase 1 (gateway + agents).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OpenClawConfig {
     pub gateway: Option<GatewayConfig>,
     pub agents: Option<AgentsConfig>,
+    pub llm: Option<LlmConfig>,
 }
 
 impl OpenClawConfig {
@@ -98,6 +115,63 @@ impl OpenClawConfig {
             .as_ref()
             .and_then(|g| g.port)
             .unwrap_or(crate::version::DEFAULT_PORT)
+    }
+
+    /// Resolve LLM API key: config.llm.{provider}.apiKey > env var.
+    pub fn resolve_api_key(&self, provider: &str) -> Option<String> {
+        // Try config first
+        if let Some(llm) = &self.llm {
+            let provider_cfg = match provider {
+                "openai" => llm.openai.as_ref(),
+                "anthropic" => llm.anthropic.as_ref(),
+                "ollama" => llm.ollama.as_ref(),
+                _ => None,
+            };
+            if let Some(cfg) = provider_cfg {
+                if let Some(key) = &cfg.api_key {
+                    if !key.is_empty() {
+                        return Some(key.clone());
+                    }
+                }
+            }
+        }
+        // Fall back to env var
+        let env_key = match provider {
+            "openai" => "OPENAI_API_KEY",
+            "anthropic" => "ANTHROPIC_API_KEY",
+            _ => return None,
+        };
+        std::env::var(env_key).ok().filter(|v| !v.is_empty())
+    }
+
+    /// Resolve LLM base URL: config.llm.{provider}.baseUrl > env var > default.
+    pub fn resolve_base_url(&self, provider: &str) -> String {
+        // Try config first
+        if let Some(llm) = &self.llm {
+            let provider_cfg = match provider {
+                "openai" => llm.openai.as_ref(),
+                "anthropic" => llm.anthropic.as_ref(),
+                "ollama" => llm.ollama.as_ref(),
+                _ => None,
+            };
+            if let Some(cfg) = provider_cfg {
+                if let Some(url) = &cfg.base_url {
+                    if !url.is_empty() {
+                        return url.clone();
+                    }
+                }
+            }
+        }
+        // Fall back to env var, then default
+        match provider {
+            "openai" => std::env::var("OPENAI_BASE_URL")
+                .unwrap_or_else(|_| "https://api.openai.com/v1".to_string()),
+            "anthropic" => std::env::var("ANTHROPIC_BASE_URL")
+                .unwrap_or_else(|_| "https://api.anthropic.com".to_string()),
+            "ollama" => std::env::var("OLLAMA_HOST")
+                .unwrap_or_else(|_| "http://127.0.0.1:11434".to_string()),
+            _ => String::new(),
+        }
     }
 
     /// Resolve the primary model ref string (e.g. "ollama/qwen3-coder:32b").
@@ -116,7 +190,10 @@ impl OpenClawConfig {
 
         // Then check the default agent in agents.list
         if let Some(list) = &agents.list {
-            let default_agent = list.iter().find(|a| a.default == Some(true)).or(list.first());
+            let default_agent = list
+                .iter()
+                .find(|a| a.default == Some(true))
+                .or(list.first());
             if let Some(agent) = default_agent {
                 if let Some(model) = &agent.model {
                     return match model {
@@ -181,7 +258,10 @@ mod tests {
         for mode in ["auto", "lan", "loopback", "custom", "tailnet"] {
             let json = format!(r#"{{"gateway":{{"bind":"{}"}}}}"#, mode);
             let cfg: OpenClawConfig = serde_json::from_str(&json).unwrap();
-            assert!(cfg.gateway.unwrap().bind.is_some(), "failed to parse bind mode: {mode}");
+            assert!(
+                cfg.gateway.unwrap().bind.is_some(),
+                "failed to parse bind mode: {mode}"
+            );
         }
     }
 
@@ -212,5 +292,36 @@ mod tests {
     fn primary_model_none_when_empty() {
         let cfg = OpenClawConfig::default();
         assert!(cfg.primary_model().is_none());
+    }
+
+    #[test]
+    fn parse_llm_config() {
+        let json = r#"{
+            "llm": {
+                "openai": {
+                    "apiKey": "sk-test123",
+                    "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1"
+                }
+            }
+        }"#;
+        let cfg: OpenClawConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            cfg.resolve_api_key("openai"),
+            Some("sk-test123".to_string())
+        );
+        assert_eq!(
+            cfg.resolve_base_url("openai"),
+            "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        );
+    }
+
+    #[test]
+    fn resolve_base_url_defaults() {
+        let cfg = OpenClawConfig::default();
+        assert!(
+            cfg.resolve_base_url("openai").contains("openai.com")
+                || cfg.resolve_base_url("openai").contains("dashscope")
+        );
+        assert!(cfg.resolve_base_url("ollama").contains("11434"));
     }
 }

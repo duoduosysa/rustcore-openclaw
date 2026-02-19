@@ -52,20 +52,26 @@ New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\.openclaw"
             model: "openai/qwen3-235b-a22b",
         },
     },
+    llm: {
+        openai: {
+            apiKey: "sk-你的阿里云API密钥",
+            baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        },
+    },
 }
 '@ | Out-File -Encoding utf8 "$env:USERPROFILE\.openclaw\config.json5"
 ```
 
 其中 `model` 可以替换为任意阿里云支持的模型名，如 `qwen-turbo`、`qwen-max`、`qwen3-235b-a22b` 等。
 
-### 2. 设置环境变量并启动
+> **API 密钥支持两种配置方式（二选一）：**
+> 1. 写在 `config.json5` 的 `llm.openai.apiKey`（推荐，不用每次设环境变量）
+> 2. 设置环境变量 `$env:OPENAI_API_KEY`（优先级低于配置文件）
+
+### 2. 启动
 
 ```powershell
-# 设置阿里云 DashScope API 密钥
-$env:OPENAI_API_KEY = "sk-你的阿里云API密钥"
-$env:OPENAI_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-
-# 启动 Gateway
+# 直接启动，无需设置环境变量
 cargo run --release
 ```
 
@@ -106,6 +112,12 @@ $env:ANTHROPIC_API_KEY = "sk-ant-xxx"
 无需 API Key，需要本地运行 Ollama。
 
 ---
+
+## 环境要求
+
+- **Rust ≥ 1.85**（edition 2024）
+- 安装：https://rustup.rs/
+- 检查版本：`rustc --version`
 
 ## Build
 
@@ -159,63 +171,159 @@ OPENCLAW_E2E=1 cargo test --test step32_e2e_test
 
 WS 握手、帧格式（req/res/event）、ErrorCodes、HelloOk schema 均与 TypeScript 实现完全一致。
 
-## TypeScript vs Rust 代码量对比
+## TypeScript vs Rust 功能深度对比
 
-OpenClaw 官方 TypeScript 版 `src/` 目录共 **325,000 行**（不含测试），我们的 Rust 版实现了其中的核心功能子集。
+OpenClaw 官方 TypeScript 版 `src/` 目录共 **325,000 行**（不含测试）。
+Rust 版 **8,420 行**，实现的是其中一个**极简功能子集**，远非等效。以下是逐模块的诚实对比。
 
-### 按模块对比（非测试代码）
+---
 
-| 模块 | TypeScript 行数 | Rust 行数 | 覆盖度 | 说明 |
+### 1. Gateway 服务器（TS 28,641 行 → Rust 1,699 行）
+
+**TS 的 WS RPC 方法（80+ 个）：**
+
+| 类别 | 方法 | Rust 状态 |
+|---|---|---|
+| 连接 | `connect` | ✅ 已实现 |
+| 聊天 | `chat.send`, `chat.abort`, `chat.history`, `chat.inject` | ⚠️ send/history 基本实现，abort 骨架，inject 未实现 |
+| 健康 | `health` | ✅ 已实现 |
+| 会话 | `sessions.list/preview/resolve/patch/reset/delete/compact/usage` (8个) | ❌ 未实现 |
+| 配置 | `config.get/set/apply/patch/schema` (5个) | ❌ 未实现 |
+| Agent | `agents.create/update/delete/list`, `agents.files.*` (8个) | ❌ 未实现 |
+| 模型 | `models.list` | ❌ 未实现 |
+| 技能 | `skills.status/bins/install/update` (4个) | ❌ 未实现 |
+| 定时任务 | `cron.add/update/remove/run/runs/status/list` (7个) | ❌ 未实现 |
+| 通道 | `channels.status/logout/talk/talkConfig/webLogin.*` (5个) | ❌ 未实现 |
+| 节点 | `nodes.pair/list/describe/invoke/rename` + events (12个) | ❌ 未实现 |
+| 设备 | `devices.pair/token.*` (7个) | ❌ 未实现 |
+| 执行审批 | `exec-approvals.*` (7个) | ❌ 未实现 |
+| 向导 | `wizard.start/next/cancel/status` (4个) | ❌ 未实现 |
+| 日志 | `logs.tail` | ❌ 未实现 |
+| 其他 | `browser`, `system`, `tts`, `voicewake`, `usage`, `restart`, `update.run`, `web` | ❌ 未实现 |
+
+**小结：TS 80+ 个 RPC 方法，Rust 实现了 4 个（connect, chat.send, chat.history, health）。覆盖率 ~5%。**
+
+---
+
+### 2. Auto-reply / Agent 引擎（TS 23,204 行 → Rust 373 + 2,423 行）
+
+| 功能 | TS | Rust |
+|---|---|---|
+| 基本 LLM 调用 + 流式回复 | ✅ agent-runner.ts (583行) + 多个辅助 | ✅ runner.rs (240行) |
+| 模型选择（速率限制、费用感知） | ✅ model-selection.ts (537行) | ❌ 未实现 |
+| 斜杠命令系统 | ✅ 30+ 个命令 (`/compact`, `/session`, `/models`, `/info`, `/status`, `/export`, `/tts`, `/ptt`, `/subagents`, `/system-prompt` 等)，commands-registry 670行 | ❌ 未实现 |
+| 指令系统（directives） | ✅ 多层解析 + 行为处理 (~2,000行) | ❌ 未实现 |
+| 回复管道（block reply pipeline） | ✅ 流式分块 + 指令 + 合并 (~500行) | ❌ 未实现 |
+| 命令审批系统 | ✅ 白名单 + 审批流 (669+113行) | ❌ 未实现 |
+| 输入去重 + 防抖 | ✅ inbound-dedupe + debounce (145行) | ❌ 未实现 |
+| 打字指示器 | ✅ typing.ts + typing-mode.ts (311行) | ❌ 未实现 |
+| 回复递送（线程、引用） | ✅ reply-delivery + threading (182行) | ❌ 未实现 |
+| 上下文管理（压缩后审计） | ✅ post-compaction-audit/context (201行) | ❌ 未实现 |
+| 媒体理解 | ✅ media-understanding + stage-sandbox (328行) | ❌ 未实现 |
+| 会话 token 计费 | ✅ session-usage + run-accounting (166行) | ❌ 未实现 |
+| 跟进运行器（followup） | ✅ followup-runner.ts (279行) | ❌ 未实现 |
+| 子 Agent 调度 | ✅ commands-subagents (681行) + subagents-utils | ⚠️ 仅注册表骨架 |
+| Session 持久化 | ✅ session.ts (460行) + updates (274行) | ⚠️ 基本读写，无 patch/reset |
+| Model fallback | ✅ 含 cooldown + 多 profile | ✅ 基本实现 |
+| Tool call 解析 | ✅ 含 command detection + auth | ⚠️ 仅 JSON 解析，无审批 |
+
+**小结：TS 的 auto-reply 是一个包含 120+ 文件的完整消息处理引擎。Rust 实现了"消息→LLM→回复"这一条最短路径，缺少命令系统、指令系统、审批流、去重、媒体理解等全部高级功能。**
+
+---
+
+### 3. Telegram（TS 8,969 行 → Rust 582 行）
+
+| 功能 | TS | Rust |
+|---|---|---|
+| getMe / getUpdates / sendMessage | ✅ | ✅ |
+| getFile / downloadFile | ✅ | ✅ |
+| Markdown → HTML 格式化 | ✅ format.ts (241行) | ⚠️ 基本实现 (80行)，缺少链接、引用块、嵌套 |
+| Bot 命令菜单（native commands） | ✅ bot-native-commands.ts (713行) + menu (95行) | ❌ 未实现 |
+| 消息上下文构建 | ✅ bot-message-context.ts (716行) | ❌ 未实现（Rust 仅基本解析） |
+| 消息分发 | ✅ bot-message-dispatch.ts (481行) | ❌ 未实现 |
+| Bot 事件处理器 | ✅ bot-handlers.ts (1,161行) | ❌ 未实现 |
+| 发送消息（完整） | ✅ send.ts (1,093行) — 分块、重试、编辑、回复 | ❌ Rust 仅 sendMessage 基本调用 |
+| 分块递送 | ✅ delivery.ts (565行) + draft-chunking + draft-stream | ❌ 未实现 |
+| 内联按钮 / 模型按钮 | ✅ inline-buttons + model-buttons (242行) | ❌ 未实现 |
+| 贴纸缓存 | ✅ sticker-cache.ts (235行) | ❌ 未实现 |
+| Webhook 模式 | ✅ webhook.ts (148行) | ❌ 未实现（仅 long polling） |
+| 监控 + 探测 | ✅ monitor.ts + probe.ts (312行) | ❌ 未实现 |
+| 网络错误恢复 | ✅ network-errors.ts (134行) | ❌ 未实现 |
+| 群组权限 + 迁移 | ✅ group-access + group-migration (212行) | ❌ 未实现 |
+| 已发送消息缓存 | ✅ sent-message-cache.ts (58行) | ❌ 未实现 |
+| offset 持久化 | ✅ update-offset-store.ts (90行) | ❌ 未实现 |
+| 语音消息 | ✅ voice.ts (33行) | ❌ 未实现 |
+| 账号管理 | ✅ accounts.ts (146行) + token.ts (91行) | ❌ 未实现 |
+
+**小结：TS Telegram 是一个 50+ 文件的完整 Bot 框架。Rust 仅实现了 5 个 API 方法调用 + 基本消息解析，缺少 Bot 生命周期管理、命令菜单、消息分发、分块递送、按钮、贴纸、webhook、监控、错误恢复等全部功能。**
+
+---
+
+### 4. Memory（TS 8,335 行 → Rust 393 行）
+
+| 功能 | TS | Rust |
+|---|---|---|
+| FTS 全文搜索 | ✅ | ✅ SQLite FTS5 |
+| 向量嵌入（OpenAI/Voyage/Gemini） | ✅ 多个 provider (~600行) | ❌ 未实现 |
+| 混合搜索（FTS + 向量） | ✅ hybrid.ts (136行) | ❌ 未实现 |
+| MMR 多样性排序 | ✅ mmr.ts (182行) | ❌ 未实现 |
+| 批量嵌入处理 | ✅ batch-*.ts (~700行) | ❌ 未实现 |
+| 查询扩展 | ✅ query-expansion.ts (341行) | ❌ 未实现 |
+| 时间衰减 | ✅ temporal-decay.ts (144行) | ❌ 未实现 |
+| 同步（文件、会话、清理） | ✅ sync-*.ts (~250行) | ❌ 未实现 |
+| QMD 管理器 | ✅ qmd-manager.ts (1,169行) | ❌ 未实现 |
+| Manager（完整 CRUD + 缓存） | ✅ manager.ts (589行) + ops (~1,800行) | ⚠️ 骨架 (manager.rs 130行) |
+
+**小结：TS memory 是一个包含向量搜索、多 embedding provider、混合检索、批量处理的完整 RAG 系统。Rust 仅实现了基本的 SQLite FTS5 文本搜索。**
+
+---
+
+### 5. 其他模块对比
+
+| 模块 | TS 行数 | Rust 行数 | TS 功能 | Rust 实际实现 |
 |---|---:|---:|---|---|
-| **gateway** (服务器/协议/方法) | 28,641 | 1,699 | 核心已实现 | HTTP + WS + 握手 + chat.send 流式调用 |
-| **config** (配置系统) | 16,528 | 408 | 核心已实现 | JSON5 加载、路径解析、类型定义 |
-| **auto-reply** (工具调用/模板) | 23,204 | 373 | 框架已实现 | tool call 解析 + 命令执行 + 模板 |
-| **channels** (通道框架) | 9,099 | 414 | 框架已实现 | 插件 trait + 管理器 + 允许列表 + 路由 |
-| **telegram** | 8,969 | 582 | 核心已实现 | API 客户端 + 消息解析 + 格式转换 + 配置 |
-| **cron** (定时任务) | 4,698 | 725 | 核心已实现 | 调度器 + 持久化 + cron 表达式 |
-| **memory** (长期记忆) | 8,335 | 393 | 核心已实现 | SQLite FTS5 全文搜索 |
-| **hooks** (事件钩子) | 3,268 | 111 | 框架已实现 | 钩子加载 |
-| **plugins** (插件系统) | 5,990 | 149 | 框架已实现 | 插件注册 |
-| **routing** (消息路由) | 753 | *(含在 channels)* | 已实现 | session key 解析 |
-| **agent** (Agent 引擎) | *(含在 gateway)* | 2,423 | 核心已实现 | session + runner + fallback + skills |
-| **llm** (LLM 提供者) | *(含在 gateway)* | 773 | 核心已实现 | Ollama + OpenAI + Anthropic |
-| **root** (入口/日志/错误) | — | 370 | ✅ | main + version + logging + error |
-| | | | | |
-| **已实现合计** | ~109,485 | **8,420** | — | **Rust 用 7.7% 的代码量实现了等效核心功能** |
+| **config** | 16,528 | 408 | Schema 校验 + 热更新 + config CRUD + wizard + 迁移 | 仅 JSON5 加载 + 路径解析 |
+| **channels** | 9,099 | 414 | 6+ 通道的完整生命周期管理（dock 553行）+ 按通道配置 + onboarding + 群组 | 仅 trait 定义 + 简单管理器 |
+| **cron** | 4,698 | 725 | 完整 job CRUD + 运行日志 + 递送目标 + session reaper + webhook + 子 Agent followup | 仅 cron 表达式匹配 + 定时器 + 文件存储 |
+| **hooks** | 3,268 | 111 | 多种钩子类型 + 生命周期 + 通道钩子 | 仅加载器骨架 |
+| **plugins** | 5,990 | 149 | 完整插件系统（HTTP 路由 + 生命周期 + 依赖解析 + 发现） | 仅注册表骨架 |
 
-### 未实现的模块
-
-以下是 OpenClaw 官方版本中 Rust 版**尚未实现**的部分：
-
-| 模块 | TypeScript 行数 | 说明 |
-|---|---:|---|
-| **discord** (Discord 通道) | 12,861 | Discord Bot API、斜杠命令、语音、富文本 |
-| **slack** (Slack 通道) | 7,558 | Slack Bot API、Block Kit、事件订阅 |
-| **signal** (Signal 通道) | 2,714 | Signal CLI 集成、端到端加密 |
-| **imessage** (iMessage 通道) | 1,958 | macOS AppleScript 集成 |
-| **web** (WhatsApp Web 通道) | 5,837 | Puppeteer 自动化 WhatsApp Web |
-| **cli** (命令行工具) | 21,212 | `openclaw` CLI 全部子命令 |
-| **commands** (CLI 命令实现) | 29,960 | gateway run/config/channels/doctor 等 |
-| **infra** (基础设施) | 24,509 | 进程管理、日志存储、更新检查、诊断 |
-| **media** (媒体处理) | 2,131 | 图片/音频/视频转换、语音转文字 |
-| **extensions** (扩展插件) | ~10,000+ | MS Teams、Matrix、Zalo、语音通话 |
-| | | |
-| **未实现合计** | ~118,740+ | CLI + 其他消息通道 + 基础设施 + 媒体 |
+---
 
 ### 总结
 
 ```
 OpenClaw TypeScript 全量代码:  325,000 行 (src/, 不含测试)
-Rust 已实现:                     8,420 行 (src/)  +  633 行 (tests/)
-覆盖的 TS 等效功能:           ~109,485 行
-压缩比:                          约 13:1 (TS:Rust)
-未覆盖 TS 代码:               ~215,515 行 (主要是 CLI + 其他通道 + 基础设施)
+Rust 源码:                       8,420 行 (src/)  +  633 行 (tests/)
 ```
 
-> Rust 版用不到 TypeScript 8% 的代码量，实现了 Gateway 运行时的核心链路（HTTP → WS → LLM → 流式回复），
-> 以及会话管理、模型切换、定时任务、记忆、工具调用、Telegram 通道等完整功能。
-> 未覆盖的部分主要是 CLI 工具（`openclaw` 命令）、其他消息通道（Discord/Slack/Signal 等）、
-> 和运维基础设施（进程管理、诊断、更新检查）。
+**Rust 实际实现了什么：**
+- HTTP 服务器 + `/health` + 聊天网页
+- WebSocket 握手（协议兼容）
+- `chat.send` → 调用 OpenAI 兼容 API → 流式回复（**这是唯一真正端到端可用的功能**）
+- 会话内存存储 + JSONL 持久化格式
+- Model fallback 基本逻辑
+- 各模块的类型定义和骨架代码
+
+**Rust 没有实现的（即使在"已覆盖"的模块内）：**
+- 80 个 RPC 方法中的 76 个
+- 全部斜杠命令（/compact, /session, /models 等 30+ 个）
+- 全部指令系统和回复管道
+- 命令审批流
+- 向量嵌入和混合搜索
+- Telegram Bot 完整生命周期（命令菜单、分块递送、按钮、webhook、监控、错误恢复）
+- 配置热更新和 Schema 校验
+- 通道生命周期管理
+- Cron 完整 CRUD 和运行日志
+- 打字指示器、去重、防抖
+- 媒体理解和 TTS
+- 使用量计费
+
+> **结论：** Rust 版实现了从"用户输入 → LLM 回复"这一条最短路径，
+> 约占 TypeScript 版**功能完整度的 5-10%**。
+> 代码行数比（8,420 vs 325,000 = 2.6%）看起来压缩了很多，
+> 但主要原因是**大量功能根本没有实现**，而非 Rust 语言本身的压缩效果。
+> 真正对等实现同样功能时，Rust 预计需要 TypeScript 行数的 50-70%（因为 Rust 更紧凑但类型系统更冗长）。
 
 ---
 

@@ -404,22 +404,25 @@ async fn call_llm_streaming(
     let model_str = cfg
         .primary_model()
         .unwrap_or_else(|| "qwen3-235b-a22b".to_string());
-    let model_name = if model_str.contains('/') {
-        model_str
-            .split('/')
-            .nth(1)
-            .unwrap_or(&model_str)
-            .to_string()
+
+    // Parse provider prefix (e.g. "openai/qwen3" -> provider="openai", model="qwen3")
+    let (provider, model_name) = if let Some(slash) = model_str.find('/') {
+        (
+            model_str[..slash].to_string(),
+            model_str[slash + 1..].to_string(),
+        )
     } else {
-        model_str.clone()
+        ("openai".to_string(), model_str.clone())
     };
 
-    let api_key = std::env::var("OPENAI_API_KEY").unwrap_or_default();
-    let base_url = std::env::var("OPENAI_BASE_URL")
-        .unwrap_or_else(|_| "https://api.openai.com/v1".to_string());
+    // Resolve API key and base URL from config.json5, falling back to env vars
+    let api_key = cfg.resolve_api_key(&provider).unwrap_or_default();
+    let base_url = cfg.resolve_base_url(&provider);
 
-    if api_key.is_empty() {
-        return Err("OPENAI_API_KEY not set".to_string());
+    if api_key.is_empty() && provider != "ollama" {
+        return Err(format!(
+            "API key not configured. Set it in config.json5 under llm.{provider}.apiKey, or via environment variable."
+        ));
     }
 
     log.info(&format!("calling model={model_name} base={base_url}"));
