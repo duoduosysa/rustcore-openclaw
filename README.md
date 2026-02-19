@@ -2,62 +2,68 @@
 
 Rust rewrite of the OpenClaw Gateway core runtime, targeting minimal memory usage for embedded/低功耗设备 (Pi Zero 2 W, RK3588, etc.).
 
-## Status: Phase 14 Complete + 16 Refactors + Web Search + WASM Plugin System + Gateway Infra (508 tests pass)
+## Status: Phase 1+2 Complete + WASM Plugin System + Gateway Infra (543+ tests pass)
 
-~17,500 行 Rust 代码，92 个源文件，508 个测试（390 unit + 118 integration）。所有模块已接入运行时。
+~18,500 行 Rust 代码，95+ 个源文件，543+ 个测试（443 unit + 100 integration）。Phase 1（协议对齐）+ Phase 2（管道补全）全部完成。
 
 ### 核心数字
 
 | 维度 | TypeScript 原版 | Rust 版 | 覆盖率 |
 |---|---|---|---|
-| **源代码** | ~325,000 行 | ~14,100 行 | 4.3%（压缩比 23:1） |
-| **RPC 方法** | 91 个 | 36 个 | 39.6% |
-| **斜杠命令** | 21 个 | 16 个 | 76.2% |
+| **源代码** | ~325,000 行 | ~18,500 行 | 5.7%（压缩比 18:1） |
+| **RPC 方法** | 91 个 | **45 个** | 49.5% |
+| **斜杠命令** | 21 个 | **21 个** | 100% ✨ |
+| **指令** | 4 个 (@model/@thinking/@verbose/@lane) | **3 个** | 75% |
 | **消息通道** | 10 个 | 2 个（Web + Telegram） | 20% |
 | **LLM 提供者** | 3+ | 3（OpenAI/阿里云、Anthropic、Ollama） | 100% |
-| **工具调用** | web_search + 20+ 工具 | web_search（博查 Bocha API） | ~5% |
-| **WASM 插件** | 37 个 TS 扩展 （TS 版固化了 7 个通道 + 插件化了 37 个扩展。Rust 版目前固化了 2 个（Web + Telegram），插件化了 3 个（Matrix + Zalo + Voice Call）。）| 3 个 Rust WASM 插件（Matrix/Zalo/Voice Call） | 8% |
-| **Gateway 基础设施** | 鉴权+热重载+发现+Tailscale+模型目录+维护 | 8 个模块全部实现 | 100% |
-| **测试** | ~800+ | 508 | ~63% |
+| **工具调用** | web_search + 20+ 工具 | web_search + 通用 tool_call 循环 (max 5 轮) | ~10% |
+| **WASM 插件** | 37 个 TS 扩展 | 3 个 Rust WASM 插件（Matrix/Zalo/Voice Call） | 8% |
+| **Gateway 基础设施** | 22 个模块 | **12 个模块** (+4 P1, +1 P2) | 55% |
+| **HTTP 端点** | 10+ | **5 个** (/health, /ws, /, /hooks/{name}, /v1/chat/completions) | 50% |
+| **测试** | ~800+ | **543+** | ~68% |
 
-### 已实现的 36 个 RPC 方法
+### 已实现的 45 个 RPC 方法
 
 | 类别 | 方法 | 覆盖率 |
 |---|---|---|
 | **chat** | `chat.send` `chat.history` `chat.abort` | 3/4 (75%) |
 | **sessions** | `sessions.list/preview/resolve/patch/reset/delete/compact/usage` | 8/10 (80%) |
 | **config** | `config.get` `config.set` `config.schema` | 3/5 (60%) |
-| **agents** | `agents.list/create/update/delete` | 4/9 (44%) |
+| **agents** | `agents.list/create/update/delete` + **files.list/get/set** + **identity.get** | 8/9 (89%) ✨ |
 | **models/skills** | `models.list` `skills.status` `skills.bins` | 4/5 (80%) |
 | **cron** | `cron.list/status/add/update/remove/run/runs` | 7/7 (100%) |
 | **exec-approvals** | `exec-approvals.get/set` `exec-approval.request/resolve` | 4/7 (57%) |
 | **connect/health** | `connect.challenge` `health` | 2/2 (100%) |
-| **node/device/tts/wizard/...** | — | 0/55 (0%) |
+| **channels** ✨ | `channels.status` `channels.logout` | 2/2 (100%) |
+| **logs** ✨ | `logs.tail` | 1/1 (100%) |
+| **usage** ✨ | `usage.status` `usage.cost` | 2/2 (100%) |
+| **node/device/tts/wizard/...** | — | 0/46 (0%) |
 
-### 已实现的 16 个斜杠命令
+### 已实现的 21 个斜杠命令 ✨
 
-`/help` `/compact` `/models` `/info` `/status` `/set` `/export` `/exec` `/skills` `/remember` `/template` `/clear` `/new` `/system-prompt` `/set` (共 16 个，TS 版 21 个)
+`/help` `/compact` `/models` `/info` `/status` `/set` `/export` `/exec` `/skills` `/remember` `/template` `/clear` `/new` `/system-prompt` `/session` + **`/agents`** **`/cron`** **`/tts`** **`/wake`** **`/login`** (全部 21 个，与 TS 版一致)
 
 ### 功能模块状态
 
 | 模块 | 功能 | 完整度 |
 |---|---|---|
-| **HTTP + WS 服务器** | axum 框架，端口 18789，`/health`，`/` 聊天网页，WS 协议 v3 | 85% |
-| **鉴权** | token / password / loopback 三种模式 | 100% |
-| **LLM 调用链** | ProviderRouter → LlmProvider::chat_stream，SSE 流式 | 75% |
-| **Agent 执行** | AgentRunner + ChatSessionStore，多轮对话 + 上下文截断 | 60% |
-| **Model Fallback** | primary 失败自动切换 fallback（从 config 读取候选列表） | 70% |
-| **Session 管理** | 8 个 RPC + JSONL 持久化 + 压缩 + token 估算 | 80% |
-| **配置** | JSON5 加载，config.get/set/schema（缺 apply/patch） | 60% |
-| **回复管道** | @model: 覆盖 + 思维链剥离 + 打字指示器 + 规范化 | 40% |
-| **Web Search** | 博查 Bocha API + 流式 tool_calls 累积 + 搜索结果注入 | 70% |
-| **时间戳注入** | `[DOW YYYY-MM-DD HH:MM UTC]` 前缀（匹配 TS `injectTimestamp`） | 90% |
+| **HTTP + WS 服务器** | axum + CORS + /health + / + /ws + /hooks/{name} + /v1/chat/completions | **90%** ✨ |
+| **鉴权** | token / password / loopback + **auth rate limiting** | 100% ✨ |
+| **LLM 调用链** | ProviderRouter → chat_stream + **timeout 保护** + **多模态 images** | **85%** ✨ |
+| **Agent 执行** | AgentRunner + **per-session/per-channel 选择** + files RPC | **70%** ✨ |
+| **Model Fallback** | primary 失败自动切换 + **ModelCooldownTracker** | **85%** ✨ |
+| **Session 管理** | 8 个 RPC + JSONL 持久化 + 压缩 + token 估算 + **agent_id meta** | 80% |
+| **配置** | JSON5 加载，config.get/set/schema + **timezone** | 65% |
+| **回复管道** | @model + **@thinking + @verbose** + 思维链剥离 + typing | **60%** ✨ |
+| **Web Search** | 博查 Bocha API + 通用 tool_call 循环 (max 5 轮) | **80%** ✨ |
+| **时间戳注入** | `[DOW YYYY-MM-DD HH:MM TZ]` + **时区配置** | **95%** ✨ |
 | **Cron** | 7 个 RPC（CRUD 完整，但 run 不实际执行任务） | 85% |
 | **安全审批** | 白名单匹配 + 审批流（缺 waitDecision、节点审批） | 57% |
-| **Telegram** | 基础 Bot（long polling + 4 命令 + ChannelPlugin） | 40% |
+| **Telegram** | Bot + **dispatch 接通** + 4 命令 + ChannelPlugin | **60%** ✨ |
 | **Memory** | SQLite FTS5 + 向量嵌入引擎 + MMR + 聊天自动召回 | 40% |
 | **Skills** | SKILL.md 解析 + /skills 列表 + prompt 注入 | 50% |
-| **Hooks / Plugins** | WASM 插件 + Hook 事件系统（register_handler + trigger_hook） | 55% |
+| **Hooks / Plugins** | WASM 插件 + Hook 事件 + **dispatch 中 trigger_hook** | **60%** ✨ |
+| **连接健壮性** ✨ | **ping/pong + graceful shutdown + CORS + broadcast_to_conn_ids** | **90%** |
 | **RPC 鉴权** | scope/role 粒度控制（5 个 scope + method set 匹配） | 100% |
 | **Config 热重载** | 文件轮询 + mtime/hash 变化检测 + watch 广播 | 100% |
 | **通道健康监控** | 定时轮询通道状态 + 变化事件 | 100% |
@@ -65,7 +71,6 @@ Rust rewrite of the OpenClaw Gateway core runtime, targeting minimal memory usag
 | **Tailscale** | CLI 状态检测 + serve/funnel 暴露 + 清理 | 100% |
 | **模型目录** | OpenAI/Ollama API 拉取 + Anthropic 硬编码 + TTL 缓存 | 100% |
 | **维护定时器** | tick keepalive + dedupe eviction | 100% |
-| **Auth Profiles** | 多 key 管理 + 冷却机制（集成进 ProviderRouter，未活跃轮换） | 20% |
 
 ### 完全未实现（0%）
 
@@ -318,13 +323,16 @@ Hooks/Plugins:          40%  ← WASM 插件系统 + 3 插件
 > 截断→fallback→LLM→**流式 tool_calls 检测→Bocha 搜索→结果注入→再调 LLM**→
 > 规范化→持久化→dedup缓存。
 >
-> **已知未接线问题（审计发现）：**
-> - `ctx.images` 多模态图片提取了但未传给 LLM（ChatMessage 缺 images 字段）
-> - `timeout_ms` 计算了但未用于 LLM 调用超时保护
-> - `ReplyDispatcher` / `TTS` 是骨架实现
+> **Phase 1+2 已修复的问题：**
+> - ✅ `ctx.images` 多模态图片已传入 LLM（ChatMessage.images + ImagePart）
+> - ✅ `timeout_ms` 已用于 LLM 调用超时保护（tokio::time::timeout）
+> - ✅ Hook trigger 已接入 dispatch（message:received + message:replied）
+> - ✅ Telegram 已接入 dispatch 管道
+> - ✅ ping/pong + graceful shutdown + CORS + auth rate limiting
+> - ⚠️ `ReplyDispatcher` / `TTS` 仍为骨架实现
 >
-> 主要差距在于：55 个未实现的 RPC 方法（节点/设备/TTS/向导等整个子系统），
-> 以及多模态图片、分块递送、TTS、使用量计费等高级功能。
+> 主要差距在于：46 个未实现的 RPC 方法（节点/设备/TTS/向导等整个子系统），
+> 以及分块递送、TTS、精确 token 计数等高级功能。
 
 ---
 

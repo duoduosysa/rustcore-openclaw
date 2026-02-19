@@ -274,18 +274,9 @@ mod tests {
     #[test]
     fn split_system_messages_works() {
         let msgs = vec![
-            ChatMessage {
-                role: ChatRole::System,
-                content: "Be concise".to_string(),
-            },
-            ChatMessage {
-                role: ChatRole::User,
-                content: "Hi".to_string(),
-            },
-            ChatMessage {
-                role: ChatRole::Assistant,
-                content: "Hello!".to_string(),
-            },
+            ChatMessage::text(ChatRole::System, "Be concise"),
+            ChatMessage::text(ChatRole::User, "Hi"),
+            ChatMessage::text(ChatRole::Assistant, "Hello!"),
         ];
         let (system, converted) = split_system_messages(&msgs);
         assert_eq!(system.unwrap(), "Be concise");

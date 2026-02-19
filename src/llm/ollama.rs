@@ -239,14 +239,8 @@ mod tests {
     #[test]
     fn to_ollama_messages_conversion() {
         let msgs = vec![
-            ChatMessage {
-                role: ChatRole::System,
-                content: "You are helpful.".to_string(),
-            },
-            ChatMessage {
-                role: ChatRole::User,
-                content: "Hello".to_string(),
-            },
+            ChatMessage::text(ChatRole::System, "You are helpful."),
+            ChatMessage::text(ChatRole::User, "Hello"),
         ];
         let converted = to_ollama_messages(&msgs);
         assert_eq!(converted.len(), 2);

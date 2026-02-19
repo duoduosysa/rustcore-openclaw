@@ -114,8 +114,7 @@ pub fn load_session_from_disk(path: &Path) -> Result<(String, Vec<ChatMessage>),
         return Err(format!("session file not found: {}", path.display()));
     }
 
-    let content = std::fs::read_to_string(path)
-        .map_err(|e| format!("read session file: {e}"))?;
+    let content = std::fs::read_to_string(path).map_err(|e| format!("read session file: {e}"))?;
 
     let mut session_id = String::new();
     let mut messages = Vec::new();
@@ -126,14 +125,15 @@ pub fn load_session_from_disk(path: &Path) -> Result<(String, Vec<ChatMessage>),
             continue;
         }
 
-        let parsed: serde_json::Value = serde_json::from_str(line)
-            .map_err(|e| format!("parse line {}: {e}", i + 1))?;
+        let parsed: serde_json::Value =
+            serde_json::from_str(line).map_err(|e| format!("parse line {}: {e}", i + 1))?;
 
         let entry_type = parsed.get("type").and_then(|v| v.as_str()).unwrap_or("");
 
         match entry_type {
             "session" => {
-                session_id = parsed.get("id")
+                session_id = parsed
+                    .get("id")
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
@@ -153,6 +153,7 @@ pub fn load_session_from_disk(path: &Path) -> Result<(String, Vec<ChatMessage>),
                     messages.push(ChatMessage {
                         role,
                         content: content_text,
+                        images: vec![],
                     });
                 }
             }
@@ -168,18 +169,20 @@ pub fn load_session_from_disk(path: &Path) -> Result<(String, Vec<ChatMessage>),
 fn extract_text_content(content: &serde_json::Value) -> String {
     match content {
         serde_json::Value::String(s) => s.clone(),
-        serde_json::Value::Array(blocks) => {
-            blocks.iter()
-                .filter_map(|block| {
-                    if block.get("type").and_then(|v| v.as_str()) == Some("text") {
-                        block.get("text").and_then(|v| v.as_str()).map(|s| s.to_string())
-                    } else {
-                        None
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        }
+        serde_json::Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|block| {
+                if block.get("type").and_then(|v| v.as_str()) == Some("text") {
+                    block
+                        .get("text")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
         _ => String::new(),
     }
 }
@@ -207,7 +210,11 @@ fn format_timestamp(epoch_secs: u64) -> String {
     let mut y = 1970i64;
     let mut remaining_days = days as i64;
     loop {
-        let days_in_year = if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) { 366 } else { 365 };
+        let days_in_year = if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) {
+            366
+        } else {
+            365
+        };
         if remaining_days < days_in_year {
             break;
         }
@@ -215,7 +222,20 @@ fn format_timestamp(epoch_secs: u64) -> String {
         y += 1;
     }
     let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
-    let month_days = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let month_days = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
     let mut m = 0usize;
     for (i, &md) in month_days.iter().enumerate() {
         if remaining_days < md as i64 {
@@ -227,7 +247,12 @@ fn format_timestamp(epoch_secs: u64) -> String {
 
     format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.000Z",
-        y, m + 1, remaining_days + 1, hours, minutes, seconds
+        y,
+        m + 1,
+        remaining_days + 1,
+        hours,
+        minutes,
+        seconds
     )
 }
 
@@ -256,8 +281,16 @@ mod tests {
         let path = dir.path().join("test-session.jsonl");
 
         let messages = vec![
-            ChatMessage { role: ChatRole::User, content: "Hello".to_string() },
-            ChatMessage { role: ChatRole::Assistant, content: "Hi there!".to_string() },
+            ChatMessage {
+                role: ChatRole::User,
+                content: "Hello".to_string(),
+                images: vec![],
+            },
+            ChatMessage {
+                role: ChatRole::Assistant,
+                content: "Hi there!".to_string(),
+                images: vec![],
+            },
         ];
 
         save_session_to_disk("test-id", &messages, &path).unwrap();
@@ -283,9 +316,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("format-test.jsonl");
 
-        let messages = vec![
-            ChatMessage { role: ChatRole::User, content: "test".to_string() },
-        ];
+        let messages = vec![ChatMessage {
+            role: ChatRole::User,
+            content: "test".to_string(),
+            images: vec![],
+        }];
         save_session_to_disk("s1", &messages, &path).unwrap();
 
         let content = std::fs::read_to_string(&path).unwrap();

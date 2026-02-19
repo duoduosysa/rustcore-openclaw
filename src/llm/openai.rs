@@ -303,14 +303,8 @@ mod tests {
     #[test]
     fn openai_message_conversion() {
         let msgs = vec![
-            ChatMessage {
-                role: ChatRole::System,
-                content: "Be helpful".to_string(),
-            },
-            ChatMessage {
-                role: ChatRole::User,
-                content: "Hi".to_string(),
-            },
+            ChatMessage::text(ChatRole::System, "Be helpful"),
+            ChatMessage::text(ChatRole::User, "Hi"),
         ];
         let converted = to_openai_messages(&msgs);
         assert_eq!(converted[0].role, "system");

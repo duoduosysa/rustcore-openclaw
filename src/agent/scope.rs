@@ -62,6 +62,48 @@ pub fn resolve_primary_model_ref(config: &OpenClawConfig) -> Option<ModelRef> {
     ModelRef::parse(&model_str)
 }
 
+/// Resolve agent ID with per-session and per-channel overrides.
+/// Matches TypeScript `resolveAgentIdForSession` in `src/auto-reply/agent-select.ts`.
+///
+/// Priority: session_agent > channel_agent > default agent from config
+pub fn resolve_agent_id_for_session(
+    config: &OpenClawConfig,
+    session_agent: Option<&str>,
+    channel_agent: Option<&str>,
+) -> String {
+    // Per-session override takes highest priority
+    if let Some(sa) = session_agent {
+        if !sa.is_empty() {
+            // Validate agent exists in config
+            if agent_exists_in_config(config, sa) {
+                return sa.to_string();
+            }
+        }
+    }
+
+    // Per-channel override is next
+    if let Some(ca) = channel_agent {
+        if !ca.is_empty() {
+            if agent_exists_in_config(config, ca) {
+                return ca.to_string();
+            }
+        }
+    }
+
+    // Fall back to default
+    resolve_default_agent_id(config)
+}
+
+/// Check if an agent ID exists in the config agent list.
+fn agent_exists_in_config(config: &OpenClawConfig, agent_id: &str) -> bool {
+    if let Some(agents) = &config.agents {
+        if let Some(list) = &agents.list {
+            return list.iter().any(|a| a.id == agent_id);
+        }
+    }
+    false
+}
+
 /// Extract fallback model refs from config.
 pub fn resolve_fallback_model_refs(config: &OpenClawConfig) -> Vec<ModelRef> {
     let mut fallbacks = Vec::new();

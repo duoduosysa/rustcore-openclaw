@@ -15,6 +15,31 @@ pub enum ChatRole {
 pub struct ChatMessage {
     pub role: ChatRole,
     pub content: String,
+    /// Base64-encoded images for multi-modal models.
+    /// Matches TypeScript content parts `{ type: "image_url", image_url: { url } }`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImagePart>,
+}
+
+impl ChatMessage {
+    /// Create a text-only chat message (no images).
+    pub fn text(role: ChatRole, content: impl Into<String>) -> Self {
+        Self {
+            role,
+            content: content.into(),
+            images: vec![],
+        }
+    }
+}
+
+/// An image part for multi-modal chat messages.
+/// Matches OpenAI vision API content parts format.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImagePart {
+    /// Base64 data URL (e.g. "data:image/png;base64,...")
+    pub url: String,
+    /// MIME type (e.g. "image/png", "image/jpeg")
+    pub mime_type: String,
 }
 
 /// Options for a chat completion request.
@@ -114,10 +139,7 @@ mod tests {
 
     #[test]
     fn chat_message_serde() {
-        let msg = ChatMessage {
-            role: ChatRole::User,
-            content: "hello".to_string(),
-        };
+        let msg = ChatMessage::text(ChatRole::User, "hello");
         let json = serde_json::to_value(&msg).unwrap();
         assert_eq!(json["role"], "user");
         assert_eq!(json["content"], "hello");

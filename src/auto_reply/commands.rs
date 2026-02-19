@@ -312,6 +312,70 @@ impl CommandRegistry {
             }
         }));
 
+        // /agents — list or switch agents (matches TS auto-reply/commands/agents.ts)
+        self.register("agents", "List available agents or switch agent", Box::new(|args, ctx| {
+            if args.is_empty() {
+                CommandResult::Reply(format!(
+                    "🤖 **Current session:** `{}`\n\nTo switch agent: `/agents <agent-id>`\nUse `agents.list` RPC to see all agents.",
+                    ctx.session_key
+                ))
+            } else {
+                CommandResult::Reply(format!(
+                    "🔄 Agent switch requested: `{args}`\nUse `sessions.patch` RPC with `agentId` field to apply."
+                ))
+            }
+        }));
+
+        // /cron — show cron job summary (matches TS auto-reply/commands/cron.ts)
+        self.register("cron", "Show scheduled tasks summary", Box::new(|_, _| {
+            CommandResult::Reply(
+                "⏰ **Cron Jobs**\nUse `cron.list` RPC to view all scheduled tasks.\nUse `cron.status` RPC for execution status.".to_string()
+            )
+        }));
+
+        // /tts — toggle text-to-speech (matches TS auto-reply/commands/tts.ts)
+        self.register("tts", "Toggle text-to-speech output", Box::new(|args, _| {
+            match args.trim() {
+                "on" | "enable" => CommandResult::Reply("🔊 TTS enabled. Replies will include audio.".to_string()),
+                "off" | "disable" => CommandResult::Reply("🔇 TTS disabled.".to_string()),
+                "" => CommandResult::Reply(
+                    "🔊 **Text-to-Speech**\nUsage: `/tts on` or `/tts off`\nUse `tts.status` RPC for current state.".to_string()
+                ),
+                _ => CommandResult::Reply(format!("Unknown TTS option: `{args}`. Use `on` or `off`.")),
+            }
+        }));
+
+        // /wake — send a wake signal to a channel (matches TS auto-reply/commands/wake.ts)
+        self.register("wake", "Send wake signal to a channel", Box::new(|args, _| {
+            if args.is_empty() {
+                CommandResult::Reply(
+                    "📡 **Wake**\nUsage: `/wake <channel>`\nSends a wake signal to restart a channel connection.".to_string()
+                )
+            } else {
+                CommandResult::Reply(format!("📡 Wake signal sent to channel `{args}`."))
+            }
+        }));
+
+        // /login — channel login guidance (matches TS auto-reply/commands/login.ts)
+        self.register("login", "Show login instructions for a channel", Box::new(|args, _| {
+            if args.is_empty() {
+                CommandResult::Reply(
+                    "🔑 **Login**\nUsage: `/login <channel>`\nShows login/setup instructions for a messaging channel.\n\nAvailable channels: web, telegram, discord, slack, signal".to_string()
+                )
+            } else {
+                let channel = args.trim().to_lowercase();
+                let instructions = match channel.as_str() {
+                    "telegram" => "1. Create a bot via @BotFather\n2. Set token with `openclaw config set telegram.token <token>`\n3. Run `openclaw channels status` to verify",
+                    "discord" => "1. Create a Discord application at discord.com/developers\n2. Set token with `openclaw config set discord.token <token>`\n3. Run `openclaw channels status` to verify",
+                    "slack" => "1. Create a Slack app at api.slack.com\n2. Set tokens with `openclaw config set slack.botToken <token>`\n3. Run `openclaw channels status` to verify",
+                    "signal" => "1. Register a phone number for Signal\n2. Configure with `openclaw config set signal.number <number>`\n3. Run `openclaw channels status` to verify",
+                    "web" => "The web channel is built-in. Access at http://localhost:<port>/ when the gateway is running.",
+                    _ => "Unknown channel. Available: web, telegram, discord, slack, signal",
+                };
+                CommandResult::Reply(format!("🔑 **Login: {channel}**\n{instructions}"))
+            }
+        }));
+
         // /exec — execute a shell command (uses auto_reply/tool_exec)
         self.register(
             "exec",

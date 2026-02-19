@@ -14,6 +14,83 @@ pub struct ParsedDirective {
 pub enum DirectiveKind {
     Model,
     Agent,
+    Thinking,
+    Verbose,
+}
+
+/// Inline directive flags extracted from user input.
+/// Matches TypeScript `auto-reply/directive-handling.ts` flags.
+#[derive(Debug, Clone, Default)]
+pub struct DirectiveFlags {
+    pub model_override: Option<String>,
+    pub thinking: Option<bool>,
+    pub verbose: Option<bool>,
+    pub effective_message: String,
+}
+
+/// Parse all inline directives from user input.
+/// Supports: `@provider/model:`, `@thinking:on/off`, `@verbose:on/off`
+/// Returns DirectiveFlags with all extracted values + cleaned message.
+pub fn parse_all_directives(text: &str) -> DirectiveFlags {
+    let mut flags = DirectiveFlags {
+        effective_message: text.to_string(),
+        ..Default::default()
+    };
+
+    // Parse @thinking:on / @thinking:off
+    if let Some(rest) = strip_flag_directive(text, "thinking") {
+        let (val, remaining) = parse_bool_directive(&rest);
+        flags.thinking = Some(val);
+        flags.effective_message = remaining;
+    }
+
+    // Parse @verbose:on / @verbose:off
+    if let Some(rest) = strip_flag_directive(&flags.effective_message, "verbose") {
+        let (val, remaining) = parse_bool_directive(&rest);
+        flags.verbose = Some(val);
+        flags.effective_message = remaining;
+    }
+
+    // Parse @model: directive (must be last, consumes remainder)
+    let (model, cleaned) = apply_directive(&flags.effective_message);
+    if model.is_some() {
+        flags.model_override = model;
+        flags.effective_message = cleaned;
+    }
+
+    flags
+}
+
+/// Check if text starts with `@{name}:` and return the rest after the directive prefix.
+fn strip_flag_directive(text: &str, name: &str) -> Option<String> {
+    let trimmed = text.trim();
+    let prefix = format!("@{}:", name);
+    if trimmed.starts_with(&prefix) {
+        Some(trimmed[prefix.len()..].to_string())
+    } else {
+        None
+    }
+}
+
+/// Parse a boolean value (on/off/true/false/1/0) from the start of text.
+/// Returns (bool_value, remaining_text).
+fn parse_bool_directive(text: &str) -> (bool, String) {
+    let trimmed = text.trim();
+    for (token, val) in &[
+        ("on", true),
+        ("off", false),
+        ("true", true),
+        ("false", false),
+        ("1", true),
+        ("0", false),
+    ] {
+        if trimmed.starts_with(token) {
+            let rest = trimmed[token.len()..].trim_start();
+            return (*val, rest.to_string());
+        }
+    }
+    // Default: bare @thinking: with no value means "on"
+    (true, trimmed.to_string())
 }
 
 /// Parse inline directives from user input.
@@ -53,9 +130,7 @@ pub fn parse_directive(text: &str) -> Option<ParsedDirective> {
 /// If no directive, returns (None, original_text).
 pub fn apply_directive(text: &str) -> (Option<String>, String) {
     match parse_directive(text) {
-        Some(d) if d.kind == DirectiveKind::Model => {
-            (Some(d.value), d.remaining_text)
-        }
+        Some(d) if d.kind == DirectiveKind::Model => (Some(d.value), d.remaining_text),
         _ => (None, text.to_string()),
     }
 }
@@ -216,7 +291,10 @@ mod tests {
 
     #[test]
     fn chunk_long_text() {
-        let text = (0..20).map(|i| format!("Paragraph {i} with some content.")).collect::<Vec<_>>().join("\n\n");
+        let text = (0..20)
+            .map(|i| format!("Paragraph {i} with some content."))
+            .collect::<Vec<_>>()
+            .join("\n\n");
         let chunks = chunk_reply(&text, 100);
         assert!(chunks.len() > 1);
         for chunk in &chunks {
@@ -240,5 +318,43 @@ mod tests {
         assert!(is_duplicate("  hello  ", Some("hello")));
         assert!(!is_duplicate("hello", Some("world")));
         assert!(!is_duplicate("hello", None));
+    }
+
+    #[test]
+    fn parse_thinking_on() {
+        let flags = parse_all_directives("@thinking:on What is 1+1?");
+        assert_eq!(flags.thinking, Some(true));
+        assert_eq!(flags.effective_message, "What is 1+1?");
+    }
+
+    #[test]
+    fn parse_thinking_off() {
+        let flags = parse_all_directives("@thinking:off Hello");
+        assert_eq!(flags.thinking, Some(false));
+        assert_eq!(flags.effective_message, "Hello");
+    }
+
+    #[test]
+    fn parse_verbose_on() {
+        let flags = parse_all_directives("@verbose:on Explain in detail");
+        assert_eq!(flags.verbose, Some(true));
+        assert_eq!(flags.effective_message, "Explain in detail");
+    }
+
+    #[test]
+    fn parse_model_with_thinking() {
+        let flags = parse_all_directives("@thinking:on @openai/gpt-4: question");
+        assert_eq!(flags.thinking, Some(true));
+        assert_eq!(flags.model_override, Some("openai/gpt-4".to_string()));
+        assert_eq!(flags.effective_message, "question");
+    }
+
+    #[test]
+    fn parse_no_directives() {
+        let flags = parse_all_directives("Just a normal message");
+        assert!(flags.thinking.is_none());
+        assert!(flags.verbose.is_none());
+        assert!(flags.model_override.is_none());
+        assert_eq!(flags.effective_message, "Just a normal message");
     }
 }

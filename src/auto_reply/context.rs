@@ -106,6 +106,12 @@ impl MsgContext {
     /// Format: `[DOW YYYY-MM-DD HH:MM UTC] message`
     /// Example: `[Wed 2026-02-19 17:50 UTC] 今年的春晚好看吗？`
     pub fn inject_timestamp(&mut self) {
+        self.inject_timestamp_with_tz(None);
+    }
+
+    /// Inject timestamp with optional timezone from config.
+    /// 2.6: Reads `agents.defaults.timezone` to apply offset.
+    pub fn inject_timestamp_with_tz(&mut self, timezone: Option<&str>) {
         if self.body_for_agent.trim().is_empty() {
             return;
         }
@@ -113,19 +119,57 @@ impl MsgContext {
         if self.body_for_agent.starts_with('[') && self.body_for_agent.contains("20") {
             return;
         }
-        let ts = format_zoned_timestamp();
+        let ts = format_zoned_timestamp_with_tz(timezone);
         self.body_for_agent = format!("[{ts}] {}", self.body_for_agent);
     }
+}
+
+/// Format current time with optional timezone offset.
+/// Matches TypeScript `formatZonedTimestamp` in `agent-timestamp.ts`.
+fn format_zoned_timestamp_with_tz(timezone: Option<&str>) -> String {
+    let now_utc = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let (offset_secs, tz_label) = resolve_tz_offset(timezone);
+    let now = (now_utc as i64 + offset_secs) as u64;
+    format_timestamp_inner(now, &tz_label)
 }
 
 /// Format current time as `DOW YYYY-MM-DD HH:MM UTC`.
 /// Matches TypeScript `formatZonedTimestamp` + DOW prefix in `agent-timestamp.ts`.
 fn format_zoned_timestamp() -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    format_zoned_timestamp_with_tz(None)
+}
 
+/// Resolve timezone name to UTC offset in seconds and display label.
+fn resolve_tz_offset(tz: Option<&str>) -> (i64, String) {
+    match tz {
+        None | Some("UTC") | Some("utc") => (0, "UTC".to_string()),
+        Some(name) => {
+            // Common timezone offsets
+            let (offset_h, label) = match name {
+                "Asia/Shanghai" | "Asia/Chongqing" | "Asia/Taipei" | "Asia/Hong_Kong" => (8, "CST"),
+                "Asia/Tokyo" => (9, "JST"),
+                "Asia/Seoul" => (9, "KST"),
+                "Asia/Kolkata" | "Asia/Calcutta" => (5, "IST"), // +5:30 simplified
+                "Asia/Singapore" => (8, "SGT"),
+                "America/New_York" | "US/Eastern" => (-5, "EST"),
+                "America/Chicago" | "US/Central" => (-6, "CST"),
+                "America/Denver" | "US/Mountain" => (-7, "MST"),
+                "America/Los_Angeles" | "US/Pacific" => (-8, "PST"),
+                "Europe/London" => (0, "GMT"),
+                "Europe/Paris" | "Europe/Berlin" => (1, "CET"),
+                "Europe/Moscow" => (3, "MSK"),
+                "Australia/Sydney" => (11, "AEDT"),
+                _ => (0, "UTC"),
+            };
+            (offset_h * 3600, label.to_string())
+        }
+    }
+}
+
+fn format_timestamp_inner(now: u64, tz_label: &str) -> String {
     let secs_per_day = 86400u64;
     let days = now / secs_per_day;
     let time_of_day = now % secs_per_day;
@@ -172,7 +216,7 @@ fn format_zoned_timestamp() -> String {
     let dow_names = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
     let dow = dow_names[(days % 7) as usize];
 
-    format!("{dow} {y:04}-{m:02}-{d:02} {hours:02}:{minutes:02} UTC")
+    format!("{dow} {y:04}-{m:02}-{d:02} {hours:02}:{minutes:02} {tz_label}")
 }
 
 fn is_leap(y: i64) -> bool {

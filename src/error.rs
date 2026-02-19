@@ -18,6 +18,18 @@ pub enum ErrorCode {
     InvalidRequest,
     #[serde(rename = "UNAVAILABLE")]
     Unavailable,
+    #[serde(rename = "NOT_FOUND")]
+    NotFound,
+    #[serde(rename = "TIMEOUT")]
+    Timeout,
+    #[serde(rename = "RATE_LIMITED")]
+    RateLimited,
+    #[serde(rename = "UNAUTHORIZED")]
+    Unauthorized,
+    #[serde(rename = "PAIRING_REQUIRED")]
+    PairingRequired,
+    #[serde(rename = "DEVICE_REVOKED")]
+    DeviceRevoked,
 }
 
 impl ErrorCode {
@@ -29,6 +41,12 @@ impl ErrorCode {
             ErrorCode::AgentTimeout => "AGENT_TIMEOUT",
             ErrorCode::InvalidRequest => "INVALID_REQUEST",
             ErrorCode::Unavailable => "UNAVAILABLE",
+            ErrorCode::NotFound => "NOT_FOUND",
+            ErrorCode::Timeout => "TIMEOUT",
+            ErrorCode::RateLimited => "RATE_LIMITED",
+            ErrorCode::Unauthorized => "UNAUTHORIZED",
+            ErrorCode::PairingRequired => "PAIRING_REQUIRED",
+            ErrorCode::DeviceRevoked => "DEVICE_REVOKED",
         }
     }
 }
@@ -103,7 +121,9 @@ impl fmt::Display for GatewayError {
             GatewayError::WebSocket(msg) => write!(f, "websocket error: {msg}"),
             GatewayError::Llm(msg) => write!(f, "llm error: {msg}"),
             GatewayError::Session(msg) => write!(f, "session error: {msg}"),
-            GatewayError::Protocol(shape) => write!(f, "protocol error: {} {}", shape.code, shape.message),
+            GatewayError::Protocol(shape) => {
+                write!(f, "protocol error: {} {}", shape.code, shape.message)
+            }
             GatewayError::Internal(msg) => write!(f, "internal error: {msg}"),
             GatewayError::Io(err) => write!(f, "io error: {err}"),
         }
@@ -134,12 +154,17 @@ mod tests {
 
     #[test]
     fn error_codes_match_typescript() {
-        // Must exactly match TypeScript ErrorCodes string values
         assert_eq!(ErrorCode::NotLinked.as_str(), "NOT_LINKED");
         assert_eq!(ErrorCode::NotPaired.as_str(), "NOT_PAIRED");
         assert_eq!(ErrorCode::AgentTimeout.as_str(), "AGENT_TIMEOUT");
         assert_eq!(ErrorCode::InvalidRequest.as_str(), "INVALID_REQUEST");
         assert_eq!(ErrorCode::Unavailable.as_str(), "UNAVAILABLE");
+        assert_eq!(ErrorCode::NotFound.as_str(), "NOT_FOUND");
+        assert_eq!(ErrorCode::Timeout.as_str(), "TIMEOUT");
+        assert_eq!(ErrorCode::RateLimited.as_str(), "RATE_LIMITED");
+        assert_eq!(ErrorCode::Unauthorized.as_str(), "UNAUTHORIZED");
+        assert_eq!(ErrorCode::PairingRequired.as_str(), "PAIRING_REQUIRED");
+        assert_eq!(ErrorCode::DeviceRevoked.as_str(), "DEVICE_REVOKED");
     }
 
     #[test]
@@ -186,8 +211,7 @@ mod tests {
 
     #[test]
     fn gateway_error_is_error_trait() {
-        let err: Box<dyn std::error::Error> =
-            Box::new(GatewayError::Internal("test".into()));
+        let err: Box<dyn std::error::Error> = Box::new(GatewayError::Internal("test".into()));
         assert!(err.to_string().contains("internal error"));
     }
 }

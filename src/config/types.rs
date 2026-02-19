@@ -87,6 +87,9 @@ pub struct AgentDefaultsConfig {
     pub timeout_seconds: Option<u64>,
     /// Typing indicator interval in seconds.
     pub typing_interval_seconds: Option<f64>,
+    /// Timezone for timestamp injection. Matches TS `agents.defaults.timezone`.
+    /// e.g. "Asia/Shanghai", "America/New_York", "UTC"
+    pub timezone: Option<String>,
 }
 
 /// LLM provider credentials config.

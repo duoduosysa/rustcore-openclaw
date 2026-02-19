@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde_json::json;
 use tokio::sync::mpsc;
 
-use crate::agent::scope::{ModelRef, resolve_default_agent_id};
+use crate::agent::scope::{ModelRef, resolve_agent_id_for_session, resolve_default_agent_id};
 use crate::agent::skills::types::SkillSnapshot;
 use crate::agent::skills::workspace::{build_skills_prompt, load_skill_entries};
 use crate::auto_reply::attachments::{normalize_attachments, parse_message_with_attachments};
@@ -192,23 +192,37 @@ pub async fn dispatch_inbound_message(
     }
 
     // ── Step 4: Context building + timestamp injection ──
-    // (cfg already loaded in Step 1b)
-    ctx.inject_timestamp();
+    // 2.6: Read timezone from config for timestamp injection
+    let tz = cfg
+        .agents
+        .as_ref()
+        .and_then(|a| a.defaults.as_ref())
+        .and_then(|d| d.timezone.as_deref());
+    ctx.inject_timestamp_with_tz(tz);
 
-    // ── Step 5: Agent selection ──
-    let agent_id = resolve_default_agent_id(&cfg);
+    // ── Step 5: Agent selection (per-session/per-channel override) ──
+    // 2.7: Check session-level and channel-level agent overrides before default
+    let session_agent = dispatch
+        .chat_store
+        .get_session_meta(&session_key, "agent_id")
+        .await;
+    let channel_agent: Option<String> = None; // TODO: resolve from channel config when available
+    let agent_id =
+        resolve_agent_id_for_session(&cfg, session_agent.as_deref(), channel_agent.as_deref());
     ctx.agent_id = agent_id.clone();
     log.debug(&format!("agent={agent_id} session={session_key}"));
 
     // ── Step 6: Hooks trigger (message_received) ──
-    let hooks = &dispatch.hook_registry;
-    let hook_count = hooks.count();
-    if hook_count > 0 {
-        log.debug(&format!(
-            "triggering {hook_count} hooks for message_received"
-        ));
-        // Hooks are fire-and-forget in TS; we just log for now.
-        // Future: call hook handlers with ctx fields.
+    // Matches TS internal hook: triggerInternalHook({ type: 'message', action: 'received' })
+    {
+        use crate::hooks::loader::{HookEventType, InternalHookEvent};
+        let hook_event = InternalHookEvent::new(HookEventType::Message, "received", &session_key)
+            .with_context(json!({
+                "message": message,
+                "agentId": ctx.agent_id,
+                "surface": ctx.surface,
+            }));
+        dispatch.hook_registry.trigger_hook(hook_event).await;
     }
 
     // ── Step 7: Slash command detection + execution ──
@@ -251,13 +265,19 @@ pub async fn dispatch_inbound_message(
     }
 
     // ── Step 8: Directive parsing (@model: @thinking: @verbose:) ──
-    let (model_override, effective_message) = directives::apply_directive(&message);
+    let dir_flags = directives::parse_all_directives(&message);
+    let model_override = dir_flags.model_override.clone();
+    let effective_message = dir_flags.effective_message.clone();
     ctx.model_override = model_override.clone();
     ctx.body_for_commands = effective_message.clone();
-
-    // Parse @thinking: and @verbose: directives
-    // (TS supports these; we extract them here for future use)
-    // For now, body_for_agent uses the effective message after @model: stripping
+    let show_thinking = dir_flags.thinking.unwrap_or(false);
+    let verbose_mode = dir_flags.verbose.unwrap_or(false);
+    if show_thinking {
+        log.debug("@thinking:on directive active");
+    }
+    if verbose_mode {
+        log.debug("@verbose:on directive active");
+    }
 
     // ── Step 9: Duplicate input detection ──
     let last_user = dispatch
@@ -426,6 +446,7 @@ pub async fn dispatch_inbound_message(
         llm_messages.push(LlmChatMessage {
             role: ChatRole::System,
             content: sp.clone(),
+            images: vec![],
         });
     }
 
@@ -446,7 +467,23 @@ pub async fn dispatch_inbound_message(
         } else {
             m.content.clone()
         };
-        llm_messages.push(LlmChatMessage { role, content });
+        // 2.2: Attach images to the last user message for multi-modal LLM calls
+        let images = if i == history_len - 1 && m.role == "user" && !ctx.images.is_empty() {
+            ctx.images
+                .iter()
+                .map(|img| crate::llm::provider::ImagePart {
+                    url: format!("data:{};base64,{}", img.mime_type, img.data),
+                    mime_type: img.mime_type.clone(),
+                })
+                .collect()
+        } else {
+            vec![]
+        };
+        llm_messages.push(LlmChatMessage {
+            role,
+            content,
+            images,
+        });
     }
 
     let msg_count = llm_messages.len();
@@ -506,6 +543,8 @@ pub async fn dispatch_inbound_message(
 
         let (delta_tx, mut delta_rx) = mpsc::unbounded_channel::<ChatDelta>();
         let provider_fut = provider.chat_stream(current_messages.clone(), opts, delta_tx);
+        // 2.4: Wrap with timeout protection matching TS agent timeout
+        let provider_fut = tokio::time::timeout(Duration::from_millis(timeout_ms), provider_fut);
         tokio::pin!(provider_fut);
         let mut provider_done = false;
         let mut round_text = String::new();
@@ -523,8 +562,15 @@ pub async fn dispatch_inbound_message(
                 }
                 result = &mut provider_fut, if !provider_done => {
                     provider_done = true;
-                    if let Err(e) = result {
-                        provider_error = Some(e.to_string());
+                    match result {
+                        Err(_elapsed) => {
+                            provider_error = Some(format!("LLM timeout after {}ms", timeout_ms));
+                            log.warn(&format!("LLM call timed out after {}ms", timeout_ms));
+                        }
+                        Ok(Err(e)) => {
+                            provider_error = Some(e.to_string());
+                        }
+                        Ok(Ok(())) => {}
                     }
                 }
                 delta = delta_rx.recv() => {
@@ -661,12 +707,14 @@ pub async fn dispatch_inbound_message(
             current_messages.push(LlmChatMessage {
                 role: ChatRole::Assistant,
                 content: format!("[Calling {call_name}(...)]"),
+                images: vec![],
             });
             current_messages.push(LlmChatMessage {
                 role: ChatRole::User,
                 content: format!(
                     "[Tool result from {call_name}]\n\n{result_text}\n\nPlease continue based on this tool result."
                 ),
+                images: vec![],
             });
 
             // Send tool_result event to client
@@ -755,6 +803,19 @@ pub async fn dispatch_inbound_message(
             }),
         );
         let _ = ws_tx.send(serde_json::to_string(&event).unwrap());
+    }
+
+    // ── Hook trigger: message replied ──
+    // Matches TS: triggerInternalHook({ type: 'message', action: 'replied' })
+    {
+        use crate::hooks::loader::{HookEventType, InternalHookEvent};
+        let hook_event = InternalHookEvent::new(HookEventType::Message, "replied", &session_key)
+            .with_context(json!({
+                "reply": cleaned,
+                "agentId": ctx.agent_id,
+                "aborted": aborted,
+            }));
+        dispatch.hook_registry.trigger_hook(hook_event).await;
     }
 
     // Cache result for dedup

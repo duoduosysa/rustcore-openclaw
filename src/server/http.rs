@@ -4,11 +4,13 @@ use std::time::Instant;
 
 use axum::Router;
 use axum::extract::ws::WebSocketUpgrade;
-use axum::extract::{ConnectInfo, State};
+use axum::extract::{ConnectInfo, Path, State};
+use axum::http::{HeaderValue, Method};
 use axum::response::{IntoResponse, Json};
-use axum::routing::get;
+use axum::routing::{get, post};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
+use tower_http::cors::{Any, CorsLayer};
 
 use crate::auto_reply::sanitize::DedupeCache;
 use crate::config::types::OpenClawConfig;
@@ -23,7 +25,7 @@ use crate::server::cron_store::CronStore;
 use crate::server::exec_approvals::ExecApprovalStore;
 use crate::server::methods::ChatAbortRegistry;
 use crate::server::node_registry::NodeRegistry;
-use crate::server::ws::{ClientRegistry, handle_ws_connection};
+use crate::server::ws::{ClientRegistry, broadcast_shutdown, handle_ws_connection};
 use crate::version;
 
 /// Shared server state accessible by all request handlers.
@@ -46,10 +48,23 @@ pub struct ServerState {
 /// Create the axum Router with all HTTP + WS routes.
 /// Matches TypeScript `createGatewayHttpServer` in `src/gateway/server-http.ts`.
 pub fn create_router(state: ServerState) -> Router {
+    // CORS layer matching TypeScript origin-check.ts + http-common.ts
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        .allow_headers(Any)
+        .max_age(std::time::Duration::from_secs(86400));
+
     Router::new()
         .route("/", get(chat_ui_handler))
         .route("/health", get(health_handler))
         .route("/ws", get(ws_upgrade_handler))
+        .route("/hooks/{name}", post(hooks_handler))
+        .route(
+            "/v1/chat/completions",
+            post(openai_chat_completions_handler),
+        )
+        .layer(cors)
         .with_state(state)
 }
 
@@ -203,6 +218,151 @@ async fn health_handler(State(state): State<ServerState>) -> Json<Value> {
     }))
 }
 
+/// 2.15: POST /hooks/{name} — webhook receiver.
+/// Matches TypeScript `src/hooks/hooks.ts` HTTP handler.
+async fn hooks_handler(
+    State(state): State<ServerState>,
+    Path(name): Path<String>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    let log = create_subsystem_logger("hooks/http");
+
+    let hook = state.hook_registry.get_by_path(&format!("/hooks/{name}"));
+    if hook.is_none() {
+        log.warn(&format!("unknown hook path: /hooks/{name}"));
+        return Json(json!({"ok": false, "error": format!("unknown hook: {name}")}));
+    }
+
+    log.info(&format!("hook triggered: {name}"));
+
+    // Fire the hook event
+    use crate::hooks::loader::{HookEventType, InternalHookEvent};
+    let event = InternalHookEvent::new(HookEventType::Custom, &name, "").with_context(body);
+    state.hook_registry.trigger_hook(event).await;
+
+    Json(json!({"ok": true, "hook": name}))
+}
+
+/// 2.16: POST /v1/chat/completions — OpenAI-compatible HTTP endpoint.
+/// Matches TypeScript `src/gateway/openai-http.ts`.
+async fn openai_chat_completions_handler(
+    State(state): State<ServerState>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    let log = create_subsystem_logger("openai-http");
+
+    let model = body
+        .get("model")
+        .and_then(|v| v.as_str())
+        .unwrap_or("default");
+    let messages = body.get("messages").and_then(|v| v.as_array());
+    let stream = body
+        .get("stream")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    if messages.is_none() || messages.unwrap().is_empty() {
+        return Json(json!({
+            "error": {"message": "messages array required", "type": "invalid_request_error"}
+        }));
+    }
+
+    let msgs = messages.unwrap();
+    let last_user_msg = msgs
+        .iter()
+        .rev()
+        .find(|m| m.get("role").and_then(|r| r.as_str()) == Some("user"))
+        .and_then(|m| m.get("content").and_then(|c| c.as_str()))
+        .unwrap_or("");
+
+    if last_user_msg.is_empty() {
+        return Json(json!({
+            "error": {"message": "no user message found", "type": "invalid_request_error"}
+        }));
+    }
+
+    // Build dispatch context and run through pipeline
+    let run_id = uuid::Uuid::new_v4().to_string();
+    let session_key = format!("openai-http/{run_id}");
+
+    // Store messages in session
+    for msg in msgs {
+        let role = msg.get("role").and_then(|v| v.as_str()).unwrap_or("user");
+        let content = msg.get("content").and_then(|v| v.as_str()).unwrap_or("");
+        use crate::server::chat_store::ChatMessage;
+        let cm = match role {
+            "system" => ChatMessage::system(content),
+            "assistant" => ChatMessage::assistant(content),
+            _ => ChatMessage::user(content),
+        };
+        state.chat_store.append(&session_key, cm).await;
+    }
+
+    let mut ctx = crate::auto_reply::context::MsgContext::from_webchat(
+        &session_key,
+        last_user_msg,
+        &run_id,
+        None,
+        None,
+    );
+    if model != "default" {
+        ctx.model_override = Some(model.to_string());
+    }
+
+    let dispatch_ctx = crate::auto_reply::dispatch::DispatchContext {
+        chat_store: state.chat_store.clone(),
+        abort_registry: state.abort_registry.clone(),
+        provider_router: state.provider_router.clone(),
+        exec_approvals: state.exec_approvals.clone(),
+        dedupe: state.dedupe.clone(),
+        hook_registry: state.hook_registry.clone(),
+        agent_store: state.agent_store.clone(),
+    };
+
+    let (ws_tx, _ws_rx) = tokio::sync::mpsc::unbounded_channel();
+    let cancel = tokio_util::sync::CancellationToken::new();
+
+    let result = crate::auto_reply::dispatch::dispatch_inbound_message(
+        &mut ctx,
+        &dispatch_ctx,
+        &ws_tx,
+        cancel,
+    )
+    .await;
+
+    // Clean up temp session
+    state.chat_store.clear(&session_key).await;
+
+    log.info(&format!(
+        "openai-http model={model} run={run_id} chars={}",
+        result.response_text.len()
+    ));
+
+    // Return OpenAI-compatible response format
+    Json(json!({
+        "id": format!("chatcmpl-{run_id}"),
+        "object": "chat.completion",
+        "created": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+        "model": model,
+        "choices": [{
+            "index": 0,
+            "message": {
+                "role": "assistant",
+                "content": result.response_text,
+            },
+            "finish_reason": if result.aborted { "stop" } else { "stop" },
+        }],
+        "usage": {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+        }
+    }))
+}
+
 /// Start the HTTP server on the configured port.
 /// Matches TypeScript `startGatewayServer(port = 18789)` in `src/gateway/server.impl.ts`.
 pub async fn start_http_server(config: OpenClawConfig) -> Result<(), GatewayError> {
@@ -245,6 +405,9 @@ pub async fn start_http_server(config: OpenClawConfig) -> Result<(), GatewayErro
         hook_registry: HookRegistry::from_config(None),
     };
 
+    // Clone clients for shutdown handler before state is moved into router
+    let clients_for_shutdown = state.clients.clone();
+
     let app = create_router(state);
 
     let listener = TcpListener::bind(addr).await.map_err(|e| {
@@ -258,11 +421,23 @@ pub async fn start_http_server(config: OpenClawConfig) -> Result<(), GatewayErro
     })?;
 
     log.info(&format!("listening on {addr}"));
+    let shutdown_signal = async move {
+        let ctrl_c = tokio::signal::ctrl_c();
+        tokio::pin!(ctrl_c);
+        ctrl_c.await.ok();
+        let log = create_subsystem_logger("gateway/shutdown");
+        log.info("received shutdown signal, broadcasting to clients...");
+        broadcast_shutdown(&clients_for_shutdown, "gateway stopping").await;
+        // Give clients a moment to receive the shutdown event
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    };
 
     axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal)
         .await
         .map_err(|e| GatewayError::Internal(format!("server error: {e}")))?;
 
+    log.info("server stopped");
     Ok(())
 }
 

@@ -73,22 +73,75 @@ impl EventFrame {
 
 /// Gateway methods list — the methods supported by this gateway.
 /// Matches TypeScript `BASE_METHODS` in `src/gateway/server-methods-list.ts`.
-/// MVP subset for Phase 1.
 pub const GATEWAY_METHODS: &[&str] = &[
     "health",
     "chat.send",
     "chat.abort",
     "chat.history",
+    "sessions.list",
+    "sessions.preview",
+    "sessions.resolve",
+    "sessions.patch",
+    "sessions.reset",
+    "sessions.delete",
+    "sessions.compact",
+    "sessions.usage",
+    "config.get",
+    "config.set",
+    "config.apply",
+    "config.patch",
+    "config.schema",
+    "agents.list",
+    "agents.create",
+    "agents.update",
+    "agents.delete",
+    "models.list",
+    "skills.status",
+    "skills.bins",
+    "cron.list",
+    "cron.status",
+    "cron.add",
+    "cron.update",
+    "cron.remove",
+    "cron.run",
+    "cron.runs",
+    "exec.approvals.get",
+    "exec.approvals.set",
+    "exec.approval.request",
+    "exec.approval.resolve",
+    "connect.challenge",
+    "channels.status",
+    "channels.logout",
+    "logs.tail",
+    "usage.status",
+    "usage.cost",
+    "agents.files.list",
+    "agents.files.get",
+    "agents.files.set",
+    "agents.identity.get",
 ];
 
 /// Gateway events list.
 /// Matches TypeScript `GATEWAY_EVENTS` in `src/gateway/server-methods-list.ts`.
-/// MVP subset for Phase 1.
 pub const GATEWAY_EVENTS: &[&str] = &[
     "connect.challenge",
     "agent",
     "chat",
+    "presence",
+    "tick",
+    "talk.mode",
     "shutdown",
+    "health",
+    "heartbeat",
+    "cron",
+    "node.pair.requested",
+    "node.pair.resolved",
+    "node.invoke.request",
+    "device.pair.requested",
+    "device.pair.resolved",
+    "voicewake.changed",
+    "exec.approval.requested",
+    "exec.approval.resolved",
 ];
 
 #[cfg(test)]
@@ -125,10 +178,7 @@ mod tests {
 
     #[test]
     fn response_frame_error() {
-        let err = crate::error::error_shape(
-            crate::error::ErrorCode::InvalidRequest,
-            "bad params",
-        );
+        let err = crate::error::error_shape(crate::error::ErrorCode::InvalidRequest, "bad params");
         let frame = ResponseFrame::error("req-2", err);
         let json = serde_json::to_value(&frame).unwrap();
         assert_eq!(json["ok"], false);
@@ -149,17 +199,42 @@ mod tests {
     }
 
     #[test]
-    fn gateway_methods_include_chat() {
+    fn gateway_methods_complete() {
         assert!(GATEWAY_METHODS.contains(&"chat.send"));
         assert!(GATEWAY_METHODS.contains(&"chat.abort"));
         assert!(GATEWAY_METHODS.contains(&"chat.history"));
         assert!(GATEWAY_METHODS.contains(&"health"));
+        assert!(GATEWAY_METHODS.contains(&"sessions.list"));
+        assert!(GATEWAY_METHODS.contains(&"sessions.compact"));
+        assert!(GATEWAY_METHODS.contains(&"config.get"));
+        assert!(GATEWAY_METHODS.contains(&"config.set"));
+        assert!(GATEWAY_METHODS.contains(&"config.schema"));
+        assert!(GATEWAY_METHODS.contains(&"agents.list"));
+        assert!(GATEWAY_METHODS.contains(&"agents.delete"));
+        assert!(GATEWAY_METHODS.contains(&"models.list"));
+        assert!(GATEWAY_METHODS.contains(&"skills.status"));
+        assert!(GATEWAY_METHODS.contains(&"cron.list"));
+        assert!(GATEWAY_METHODS.contains(&"cron.runs"));
+        assert!(GATEWAY_METHODS.contains(&"exec.approvals.get"));
+        assert!(GATEWAY_METHODS.contains(&"exec.approval.request"));
+        assert!(GATEWAY_METHODS.contains(&"channels.status"));
+        assert!(GATEWAY_METHODS.contains(&"usage.status"));
+        assert!(GATEWAY_METHODS.contains(&"agents.files.list"));
+        assert_eq!(GATEWAY_METHODS.len(), 45);
     }
 
     #[test]
-    fn gateway_events_include_connect_challenge() {
+    fn gateway_events_complete() {
         assert!(GATEWAY_EVENTS.contains(&"connect.challenge"));
         assert!(GATEWAY_EVENTS.contains(&"chat"));
         assert!(GATEWAY_EVENTS.contains(&"shutdown"));
+        assert!(GATEWAY_EVENTS.contains(&"presence"));
+        assert!(GATEWAY_EVENTS.contains(&"tick"));
+        assert!(GATEWAY_EVENTS.contains(&"health"));
+        assert!(GATEWAY_EVENTS.contains(&"heartbeat"));
+        assert!(GATEWAY_EVENTS.contains(&"cron"));
+        assert!(GATEWAY_EVENTS.contains(&"exec.approval.requested"));
+        assert!(GATEWAY_EVENTS.contains(&"exec.approval.resolved"));
+        assert_eq!(GATEWAY_EVENTS.len(), 18);
     }
 }

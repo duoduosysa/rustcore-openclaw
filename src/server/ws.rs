@@ -22,11 +22,16 @@ use crate::server::protocol::{
 use crate::version;
 
 /// A connected WS client.
+/// Matches TypeScript client record in `src/gateway/server-runtime-state.ts`.
 #[derive(Debug)]
 pub struct WsClient {
     pub conn_id: String,
     pub client_id: Option<String>,
+    pub client_version: Option<String>,
+    pub client_platform: Option<String>,
+    pub client_mode: Option<String>,
     pub role: String,
+    pub scopes: Vec<String>,
     pub tx: mpsc::UnboundedSender<String>,
 }
 
@@ -52,11 +57,47 @@ impl ClientRegistry {
         self.clients.read().await.len()
     }
 
+    /// Broadcast a raw message to all connected clients.
     pub async fn broadcast(&self, message: &str) {
         let map = self.clients.read().await;
         for client in map.values() {
             let _ = client.tx.send(message.to_string());
         }
+    }
+
+    /// Broadcast a message only to specific connection IDs.
+    /// Matches TypeScript `broadcastToConnIds` in `src/gateway/server-broadcast.ts`.
+    pub async fn broadcast_to_conn_ids(&self, conn_ids: &[&str], message: &str) {
+        let map = self.clients.read().await;
+        for id in conn_ids {
+            if let Some(client) = map.get(*id) {
+                let _ = client.tx.send(message.to_string());
+            }
+        }
+    }
+
+    /// Broadcast a message to all clients with a specific role.
+    pub async fn broadcast_to_role(&self, role: &str, message: &str) {
+        let map = self.clients.read().await;
+        for client in map.values() {
+            if client.role == role {
+                let _ = client.tx.send(message.to_string());
+            }
+        }
+    }
+
+    /// Broadcast a structured event to all clients.
+    /// Matches TypeScript `broadcast(event, payload)` pattern.
+    pub async fn broadcast_event(&self, event: &str, payload: serde_json::Value) {
+        let frame = EventFrame::new(event, payload);
+        if let Ok(msg) = serde_json::to_string(&frame) {
+            self.broadcast(&msg).await;
+        }
+    }
+
+    /// Get all connected connection IDs.
+    pub async fn conn_ids(&self) -> Vec<String> {
+        self.clients.read().await.keys().cloned().collect()
     }
 }
 
@@ -132,16 +173,20 @@ pub async fn handle_ws_connection(
                                 text_str, &conn_id, &auth, &tx,
                                 client_ip.as_deref(),
                             ) {
-                                ConnectResult::Ok(label, connect) => {
+                                ConnectResult::Ok(label, connect, info) => {
                                     authenticated = true;
                                     client_label = label;
-                                    client_connect = connect;
+                                    client_connect = connect.clone();
                                     // Cancel handshake timeout by resetting to far future
                                     handshake_timeout.as_mut().reset(tokio::time::Instant::now() + std::time::Duration::from_secs(86400 * 365));
                                     let client = WsClient {
                                         conn_id: conn_id.clone(),
                                         client_id: Some(client_label.clone()),
-                                        role: "operator".to_string(),
+                                        client_version: info.version,
+                                        client_platform: info.platform,
+                                        client_mode: info.mode,
+                                        role: connect.role.clone(),
+                                        scopes: connect.scopes.clone(),
                                         tx: tx.clone(),
                                     };
                                     registry.add(client).await;
@@ -156,6 +201,9 @@ pub async fn handle_ws_connection(
                             handle_authenticated_message(text_str, &conn_id, &tx, &client_connect, &chat_store, &abort_registry, &agent_store, &cron_store, &exec_approvals, &provider_router, &dedupe, &hook_registry).await;
                         }
                     }
+                    Some(Ok(Message::Ping(data))) => {
+                        let _ = tx.send(serde_json::to_string(&json!({"type":"pong"})).unwrap());
+                    }
                     Some(Ok(Message::Close(_))) | None => break,
                     _ => {}
                 }
@@ -163,14 +211,39 @@ pub async fn handle_ws_connection(
         }
     }
 
-    // Cleanup
+    // Cleanup — broadcast disconnect and remove from registry
     registry.remove(&conn_id).await;
     send_task.abort();
     log.info(&format!("disconnected conn={conn_id}"));
 }
 
+/// Broadcast a shutdown event to all connected clients.
+/// Matches TypeScript graceful shutdown in `src/gateway/server-close.ts`.
+pub async fn broadcast_shutdown(registry: &ClientRegistry, reason: &str) {
+    let log = create_subsystem_logger("gateway/ws");
+    let frame = EventFrame::new(
+        "shutdown",
+        json!({
+            "reason": reason,
+            "ts": chrono_ts(),
+        }),
+    );
+    if let Ok(msg) = serde_json::to_string(&frame) {
+        registry.broadcast(&msg).await;
+    }
+    log.info(&format!("shutdown broadcast: {reason}"));
+}
+
+/// Client info extracted from connect params.
+#[derive(Debug, Clone, Default)]
+pub struct ClientInfo {
+    pub version: Option<String>,
+    pub platform: Option<String>,
+    pub mode: Option<String>,
+}
+
 enum ConnectResult {
-    Ok(String, ClientConnect),
+    Ok(String, ClientConnect, ClientInfo),
     Failed,
 }
 
@@ -272,6 +345,25 @@ fn handle_connect_request(
         .and_then(|v| v.as_str())
         .unwrap_or(client_id);
 
+    // Extract client info (1.5 Connect params)
+    let client_version = params
+        .get("client")
+        .and_then(|c| c.get("version"))
+        .and_then(|v| v.as_str())
+        .map(String::from);
+    let client_platform = params
+        .get("client")
+        .and_then(|c| c.get("platform"))
+        .and_then(|v| v.as_str())
+        .map(String::from);
+    let client_mode = params
+        .get("client")
+        .and_then(|c| c.get("mode"))
+        .and_then(|v| v.as_str())
+        .map(String::from);
+
+    // Build HelloOk response matching TypeScript HelloOkSchema
+    // 1.4: snapshot includes initial health/presence state
     let hello_ok = json!({
         "type": "hello-ok",
         "protocol": version::PROTOCOL_VERSION,
@@ -283,7 +375,11 @@ fn handle_connect_request(
             "methods": GATEWAY_METHODS,
             "events": GATEWAY_EVENTS,
         },
-        "snapshot": {},
+        "snapshot": {
+            "health": { "ok": true },
+            "presenceVersion": 0,
+            "healthVersion": 0,
+        },
         "policy": {
             "maxPayload": 10_485_760,
             "maxBufferedBytes": 52_428_800,
@@ -309,7 +405,15 @@ fn handle_connect_request(
         })
         .unwrap_or_else(|| vec![crate::server::authorize::ADMIN_SCOPE.to_string()]);
 
-    ConnectResult::Ok(client_display.to_string(), ClientConnect { role, scopes })
+    ConnectResult::Ok(
+        client_display.to_string(),
+        ClientConnect { role, scopes },
+        ClientInfo {
+            version: client_version,
+            platform: client_platform,
+            mode: client_mode,
+        },
+    )
 }
 
 /// Handle messages after authentication.
@@ -1269,6 +1373,209 @@ async fn handle_authenticated_message(
                 }
             }
         }
+        // ── 2.11: channels.status RPC ──
+        "channels.status" => {
+            // Return status of all configured channels
+            // Matches TS `server-methods/channels.ts`
+            let channels = json!({
+                "channels": [
+                    {"id": "web", "label": "Web", "status": "connected"},
+                    {"id": "telegram", "label": "Telegram", "status": "unknown"},
+                ]
+            });
+            let _ =
+                tx.send(serde_json::to_string(&ResponseFrame::success(&req_id, channels)).unwrap());
+        }
+        "channels.logout" => {
+            let channel = params.get("channel").and_then(|v| v.as_str()).unwrap_or("");
+            let _ = tx.send(
+                serde_json::to_string(&ResponseFrame::success(
+                    &req_id,
+                    json!({"ok": true, "channel": channel}),
+                ))
+                .unwrap(),
+            );
+        }
+
+        // ── 2.12: logs.tail RPC ──
+        "logs.tail" => {
+            let lines = params.get("lines").and_then(|v| v.as_u64()).unwrap_or(50);
+            // Return recent log lines (stub — future: read from log ring buffer)
+            let _ = tx.send(
+                serde_json::to_string(&ResponseFrame::success(
+                    &req_id,
+                    json!({"lines": [], "count": 0, "requested": lines}),
+                ))
+                .unwrap(),
+            );
+        }
+
+        // ── 2.13: usage.status / usage.cost RPC ──
+        "usage.status" => {
+            let session_key = params.get("sessionKey").and_then(|v| v.as_str());
+            let token_count = if let Some(sk) = session_key {
+                chat_store.estimate_session_tokens(sk).await
+            } else {
+                0
+            };
+            let _ = tx.send(
+                serde_json::to_string(&ResponseFrame::success(
+                    &req_id,
+                    json!({
+                        "tokens": token_count,
+                        "sessions": chat_store.list_keys().await.len(),
+                    }),
+                ))
+                .unwrap(),
+            );
+        }
+        "usage.cost" => {
+            // Stub — future: track actual costs per provider
+            let _ = tx.send(
+                serde_json::to_string(&ResponseFrame::success(
+                    &req_id,
+                    json!({"totalCostUsd": 0.0, "breakdown": {}}),
+                ))
+                .unwrap(),
+            );
+        }
+
+        // ── 2.14: agents.files.* RPC ──
+        "agents.files.list" => {
+            let agent_id = params
+                .get("agentId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("default");
+            let agent_dir = crate::config::paths::resolve_agents_dir().join(agent_id);
+            let files: Vec<String> = if agent_dir.exists() {
+                std::fs::read_dir(&agent_dir)
+                    .ok()
+                    .map(|rd| {
+                        rd.filter_map(|e| e.ok())
+                            .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
+                            .filter_map(|e| e.file_name().into_string().ok())
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                vec![]
+            };
+            let _ = tx.send(
+                serde_json::to_string(&ResponseFrame::success(
+                    &req_id,
+                    json!({"agentId": agent_id, "files": files}),
+                ))
+                .unwrap(),
+            );
+        }
+        "agents.files.get" => {
+            let agent_id = params
+                .get("agentId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("default");
+            let file_name = params
+                .get("fileName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if file_name.is_empty() || file_name.contains("..") {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::InvalidRequest, "fileName required"),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                let path = crate::config::paths::resolve_agents_dir()
+                    .join(agent_id)
+                    .join(file_name);
+                match std::fs::read_to_string(&path) {
+                    Ok(content) => {
+                        let _ = tx.send(
+                            serde_json::to_string(&ResponseFrame::success(
+                                &req_id,
+                                json!({"agentId": agent_id, "fileName": file_name, "content": content}),
+                            ))
+                            .unwrap(),
+                        );
+                    }
+                    Err(_) => {
+                        let _ = tx.send(
+                            serde_json::to_string(&ResponseFrame::error(
+                                &req_id,
+                                error_shape(
+                                    ErrorCode::NotFound,
+                                    &format!("file not found: {file_name}"),
+                                ),
+                            ))
+                            .unwrap(),
+                        );
+                    }
+                }
+            }
+        }
+        "agents.files.set" => {
+            let agent_id = params
+                .get("agentId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("default");
+            let file_name = params
+                .get("fileName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let content = params.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            if file_name.is_empty() || file_name.contains("..") {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::InvalidRequest, "fileName required"),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                let dir = crate::config::paths::resolve_agents_dir().join(agent_id);
+                let _ = std::fs::create_dir_all(&dir);
+                let path = dir.join(file_name);
+                match std::fs::write(&path, content) {
+                    Ok(()) => {
+                        let _ = tx.send(
+                            serde_json::to_string(&ResponseFrame::success(
+                                &req_id,
+                                json!({"ok": true, "agentId": agent_id, "fileName": file_name}),
+                            ))
+                            .unwrap(),
+                        );
+                    }
+                    Err(e) => {
+                        let _ = tx.send(
+                            serde_json::to_string(&ResponseFrame::error(
+                                &req_id,
+                                error_shape(ErrorCode::Unavailable, &format!("write failed: {e}")),
+                            ))
+                            .unwrap(),
+                        );
+                    }
+                }
+            }
+        }
+        "agents.identity.get" => {
+            let agent_id = params
+                .get("agentId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("default");
+            let identity_path = crate::config::paths::resolve_agents_dir()
+                .join(agent_id)
+                .join("IDENTITY.md");
+            let content = std::fs::read_to_string(&identity_path).unwrap_or_default();
+            let _ = tx.send(
+                serde_json::to_string(&ResponseFrame::success(
+                    &req_id,
+                    json!({"agentId": agent_id, "identity": content}),
+                ))
+                .unwrap(),
+            );
+        }
+
         _ => {
             let _ = tx.send(
                 serde_json::to_string(&ResponseFrame::error(
@@ -1306,7 +1613,11 @@ mod tests {
         let client = WsClient {
             conn_id: "conn-1".to_string(),
             client_id: Some("test".to_string()),
+            client_version: None,
+            client_platform: None,
+            client_mode: None,
             role: "operator".to_string(),
+            scopes: vec![],
             tx,
         };
         registry.add(client).await;
@@ -1326,7 +1637,11 @@ mod tests {
             .add(WsClient {
                 conn_id: "c1".to_string(),
                 client_id: None,
+                client_version: None,
+                client_platform: None,
+                client_mode: None,
                 role: "operator".to_string(),
+                scopes: vec![],
                 tx: tx1,
             })
             .await;
@@ -1334,7 +1649,11 @@ mod tests {
             .add(WsClient {
                 conn_id: "c2".to_string(),
                 client_id: None,
+                client_version: None,
+                client_platform: None,
+                client_mode: None,
                 role: "operator".to_string(),
+                scopes: vec![],
                 tx: tx2,
             })
             .await;

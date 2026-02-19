@@ -287,6 +287,7 @@ mod tests {
         vec![ChatMessage {
             role: ChatRole::User,
             content: text.to_string(),
+            images: vec![],
         }]
     }
 

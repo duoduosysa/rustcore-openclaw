@@ -58,6 +58,8 @@ pub struct SessionMeta {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<u64>,
@@ -307,6 +309,19 @@ impl ChatSessionStore {
         map.get(session_key).cloned().unwrap_or_default()
     }
 
+    /// Get a specific metadata field for a session by name.
+    /// Convenience helper matching TS session store field access.
+    pub async fn get_session_meta(&self, session_key: &str, field: &str) -> Option<String> {
+        let map = self.metadata.read().await;
+        let meta = map.get(session_key)?;
+        match field {
+            "label" => meta.label.clone(),
+            "model" => meta.model.clone(),
+            "agent_id" => meta.agent_id.clone(),
+            _ => None,
+        }
+    }
+
     /// Update metadata for a session (merge non-None fields).
     pub async fn patch_meta(&self, session_key: &str, patch: SessionMeta) {
         let mut map = self.metadata.write().await;
@@ -316,6 +331,9 @@ impl ChatSessionStore {
         }
         if patch.model.is_some() {
             meta.model = patch.model;
+        }
+        if patch.agent_id.is_some() {
+            meta.agent_id = patch.agent_id;
         }
         meta.updated_at = Some(now_ms());
     }

@@ -146,6 +146,7 @@ impl AgentRunner {
             messages.push(ChatMessage {
                 role: ChatRole::System,
                 content: prompt.clone(),
+                images: vec![],
             });
         }
 
@@ -164,6 +165,7 @@ impl AgentRunner {
             messages.push(ChatMessage {
                 role,
                 content: m.content.clone(),
+                images: vec![],
             });
         }
 

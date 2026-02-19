@@ -14,5 +14,6 @@ pub mod maintenance;
 pub mod methods;
 pub mod node_registry;
 pub mod protocol;
+pub mod rate_limit;
 pub mod tailscale;
 pub mod ws;

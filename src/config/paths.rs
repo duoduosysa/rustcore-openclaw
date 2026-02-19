@@ -40,6 +40,12 @@ pub fn resolve_logs_dir() -> PathBuf {
     resolve_state_dir().join("logs")
 }
 
+/// Resolve the agents directory (~/.openclaw/agents/).
+/// Matches TypeScript agent workspace paths.
+pub fn resolve_agents_dir() -> PathBuf {
+    resolve_state_dir().join("agents")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -56,7 +62,9 @@ mod tests {
         let path = resolve_session_file_path("telegram/user-12345");
         let s = path.to_string_lossy();
         assert!(s.contains("sessions"));
-        assert!(s.ends_with("telegram/user-12345.json") || s.ends_with("telegram\\user-12345.json"));
+        assert!(
+            s.ends_with("telegram/user-12345.json") || s.ends_with("telegram\\user-12345.json")
+        );
     }
 
     #[test]

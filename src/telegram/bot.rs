@@ -2,9 +2,17 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
+use crate::auto_reply::context::MsgContext;
+use crate::auto_reply::dispatch::{DispatchContext, dispatch_inbound_message};
+use crate::auto_reply::sanitize::DedupeCache;
 use crate::channels::plugin::{ChannelPlugin, ChannelStatus};
+use crate::hooks::loader::HookRegistry;
+use crate::llm::router::ProviderRouter;
 use crate::logging::create_subsystem_logger;
+use crate::server::agent_store::AgentStore;
 use crate::server::chat_store::{ChatMessage, ChatSessionStore};
+use crate::server::exec_approvals::ExecApprovalStore;
+use crate::server::methods::ChatAbortRegistry;
 use crate::telegram::api::TelegramApi;
 use crate::telegram::config::TelegramConfig;
 use crate::telegram::format::markdown_to_telegram_html;
@@ -16,6 +24,11 @@ pub struct TelegramBot {
     api: TelegramApi,
     config: TelegramConfig,
     chat_store: ChatSessionStore,
+    abort_registry: ChatAbortRegistry,
+    provider_router: Arc<ProviderRouter>,
+    agent_store: AgentStore,
+    dedupe: DedupeCache,
+    hook_registry: HookRegistry,
     offset: Arc<RwLock<u64>>,
     cancel: CancellationToken,
     bot_username: Arc<RwLock<Option<String>>>,
@@ -70,7 +83,11 @@ impl ChannelPlugin for TelegramBot {
 }
 
 impl TelegramBot {
-    pub fn new(config: TelegramConfig, chat_store: ChatSessionStore) -> Result<Self, String> {
+    pub fn new(
+        config: TelegramConfig,
+        chat_store: ChatSessionStore,
+        provider_router: Arc<ProviderRouter>,
+    ) -> Result<Self, String> {
         let token = config
             .resolve_token()
             .ok_or("Telegram bot token not configured")?;
@@ -79,6 +96,11 @@ impl TelegramBot {
             api,
             config,
             chat_store,
+            abort_registry: ChatAbortRegistry::default(),
+            provider_router,
+            agent_store: AgentStore::default(),
+            dedupe: DedupeCache::default(),
+            hook_registry: HookRegistry::from_config(None),
             offset: Arc::new(RwLock::new(0)),
             cancel: CancellationToken::new(),
             bot_username: Arc::new(RwLock::new(None)),
@@ -199,94 +221,43 @@ impl TelegramBot {
             }
         }
 
-        // Store user message
-        self.chat_store
-            .append(&session_key, ChatMessage::user(&inbound.text))
-            .await;
-
-        // Call LLM
+        // 2.10: Route through dispatch pipeline instead of inline LLM call
         log.info(&format!(
-            "chat session={session_key} user={}",
+            "dispatch session={session_key} user={}",
             inbound.sender_id
         ));
 
-        let cfg = crate::config::loader::load_config().unwrap_or_default();
-        let model_str = cfg
-            .primary_model()
-            .unwrap_or_else(|| "qwen3-235b-a22b".to_string());
-        let (provider, model_name) = if let Some(slash) = model_str.find('/') {
-            (
-                model_str[..slash].to_string(),
-                model_str[slash + 1..].to_string(),
-            )
-        } else {
-            ("openai".to_string(), model_str.clone())
+        let run_id = uuid::Uuid::new_v4().to_string();
+        let mut ctx = MsgContext::from_webchat(
+            &session_key,
+            &inbound.text,
+            &run_id,
+            Some(&inbound.sender_id),
+            inbound.sender_name.as_deref(),
+        );
+        ctx.provider = "telegram".to_string();
+        ctx.surface = "telegram".to_string();
+        ctx.originating_channel = "telegram".to_string();
+        ctx.chat_type = inbound.chat_type.clone();
+
+        let dispatch_ctx = DispatchContext {
+            chat_store: self.chat_store.clone(),
+            abort_registry: self.abort_registry.clone(),
+            provider_router: self.provider_router.clone(),
+            exec_approvals: ExecApprovalStore::default(),
+            dedupe: self.dedupe.clone(),
+            hook_registry: self.hook_registry.clone(),
+            agent_store: self.agent_store.clone(),
         };
 
-        let api_key = cfg.resolve_api_key(&provider).unwrap_or_default();
-        let base_url = cfg.resolve_base_url(&provider);
+        // Use a dummy ws_tx — Telegram doesn't use WebSocket events,
+        // but dispatch needs it for event streaming. We discard events.
+        let (ws_tx, mut _ws_rx) = tokio::sync::mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
 
-        if api_key.is_empty() && provider != "ollama" {
-            self.api
-                .send_message(chat_id, "⚠️ API key not configured.", Some("HTML"))
-                .await?;
-            return Ok(());
-        }
+        let result = dispatch_inbound_message(&mut ctx, &dispatch_ctx, &ws_tx, cancel).await;
 
-        // Build messages from history
-        let history = self.chat_store.get_messages(&session_key).await;
-        let messages: Vec<serde_json::Value> = history
-            .iter()
-            .map(|m| serde_json::json!({"role": m.role, "content": m.content}))
-            .collect();
-
-        // Send typing action
-        let _ = self.api.send_message(chat_id, "…", None).await; // Simple typing indicator
-
-        // Call LLM (non-streaming for Telegram)
-        let client = reqwest::Client::new();
-        let resp = client
-            .post(&format!("{base_url}/chat/completions"))
-            .bearer_auth(&api_key)
-            .json(&serde_json::json!({
-                "model": model_name,
-                "messages": messages,
-            }))
-            .send()
-            .await
-            .map_err(|e| format!("LLM request: {e}"))?;
-
-        if !resp.status().is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            self.api
-                .send_message(
-                    chat_id,
-                    &format!("⚠️ LLM error: {}", &body[..body.len().min(200)]),
-                    None,
-                )
-                .await?;
-            return Err(format!("LLM error: {body}"));
-        }
-
-        let result: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| format!("parse LLM response: {e}"))?;
-        let reply = result["choices"][0]["message"]["content"]
-            .as_str()
-            .unwrap_or("(no response)");
-
-        // Strip thinking tokens and normalize
-        let cleaned = crate::auto_reply::directives::normalize_reply(
-            &crate::auto_reply::directives::strip_thinking_tokens(reply),
-        );
-
-        // Store assistant reply
-        if !cleaned.is_empty() {
-            self.chat_store
-                .append(&session_key, ChatMessage::assistant(&cleaned))
-                .await;
-        }
+        let cleaned = result.response_text;
 
         // Send reply (convert Markdown to Telegram HTML, chunk if needed)
         let html = markdown_to_telegram_html(&cleaned);

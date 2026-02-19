@@ -209,22 +209,10 @@ mod tests {
     async fn append_and_get_messages() {
         let store = SessionStore::default();
         store
-            .append_message(
-                "s1",
-                ChatMessage {
-                    role: ChatRole::User,
-                    content: "Hello".to_string(),
-                },
-            )
+            .append_message("s1", ChatMessage::text(ChatRole::User, "Hello"))
             .await;
         store
-            .append_message(
-                "s1",
-                ChatMessage {
-                    role: ChatRole::Assistant,
-                    content: "Hi there!".to_string(),
-                },
-            )
+            .append_message("s1", ChatMessage::text(ChatRole::Assistant, "Hi there!"))
             .await;
 
         let msgs = store.get_messages("s1").await;
@@ -238,13 +226,7 @@ mod tests {
     async fn clear_session() {
         let store = SessionStore::default();
         store
-            .append_message(
-                "s1",
-                ChatMessage {
-                    role: ChatRole::User,
-                    content: "test".to_string(),
-                },
-            )
+            .append_message("s1", ChatMessage::text(ChatRole::User, "test"))
             .await;
         assert_eq!(store.get_messages("s1").await.len(), 1);
 
@@ -256,22 +238,10 @@ mod tests {
     async fn separate_sessions() {
         let store = SessionStore::default();
         store
-            .append_message(
-                "s1",
-                ChatMessage {
-                    role: ChatRole::User,
-                    content: "msg1".to_string(),
-                },
-            )
+            .append_message("s1", ChatMessage::text(ChatRole::User, "msg1"))
             .await;
         store
-            .append_message(
-                "s2",
-                ChatMessage {
-                    role: ChatRole::User,
-                    content: "msg2".to_string(),
-                },
-            )
+            .append_message("s2", ChatMessage::text(ChatRole::User, "msg2"))
             .await;
 
         assert_eq!(store.get_messages("s1").await.len(), 1);
@@ -284,22 +254,10 @@ mod tests {
     async fn list_keys() {
         let store = SessionStore::default();
         store
-            .append_message(
-                "a",
-                ChatMessage {
-                    role: ChatRole::User,
-                    content: "x".to_string(),
-                },
-            )
+            .append_message("a", ChatMessage::text(ChatRole::User, "x"))
             .await;
         store
-            .append_message(
-                "b",
-                ChatMessage {
-                    role: ChatRole::User,
-                    content: "y".to_string(),
-                },
-            )
+            .append_message("b", ChatMessage::text(ChatRole::User, "y"))
             .await;
 
         let mut keys = store.list_keys().await;
@@ -321,21 +279,12 @@ mod tests {
         store
             .append_message(
                 "s1",
-                ChatMessage {
-                    role: ChatRole::System,
-                    content: "You are helpful.".to_string(),
-                },
+                ChatMessage::text(ChatRole::System, "You are helpful."),
             )
             .await;
         for i in 0..10 {
             store
-                .append_message(
-                    "s1",
-                    ChatMessage {
-                        role: ChatRole::User,
-                        content: format!("msg-{i}"),
-                    },
-                )
+                .append_message("s1", ChatMessage::text(ChatRole::User, format!("msg-{i}")))
                 .await;
         }
         assert_eq!(store.get_messages("s1").await.len(), 11); // 1 system + 10 user
@@ -353,13 +302,7 @@ mod tests {
     async fn compact_noop_when_under_limit() {
         let store = SessionStore::default();
         store
-            .append_message(
-                "s1",
-                ChatMessage {
-                    role: ChatRole::User,
-                    content: "only one".to_string(),
-                },
-            )
+            .append_message("s1", ChatMessage::text(ChatRole::User, "only one"))
             .await;
         store.compact("s1", 10).await;
         assert_eq!(store.get_messages("s1").await.len(), 1);
@@ -371,13 +314,7 @@ mod tests {
         let store = SessionStore::with_persist_dir(dir.path().to_path_buf());
 
         store
-            .append_message(
-                "p1",
-                ChatMessage {
-                    role: ChatRole::User,
-                    content: "persistent msg".to_string(),
-                },
-            )
+            .append_message("p1", ChatMessage::text(ChatRole::User, "persistent msg"))
             .await;
 
         // File should exist on disk
@@ -399,13 +336,7 @@ mod tests {
         let store = SessionStore::with_persist_dir(dir.path().to_path_buf());
 
         store
-            .append_message(
-                "p2",
-                ChatMessage {
-                    role: ChatRole::User,
-                    content: "will be cleared".to_string(),
-                },
-            )
+            .append_message("p2", ChatMessage::text(ChatRole::User, "will be cleared"))
             .await;
         assert!(dir.path().join("p2.jsonl").exists());
 
