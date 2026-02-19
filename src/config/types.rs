@@ -67,6 +67,8 @@ pub struct AgentConfig {
     #[serde(rename = "agentDir")]
     pub agent_dir: Option<String>,
     pub model: Option<AgentModelConfig>,
+    #[serde(rename = "systemPrompt")]
+    pub system_prompt: Option<String>,
 }
 
 /// Agents config matching TypeScript `AgentsConfig`.

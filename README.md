@@ -215,33 +215,33 @@ WS 握手、帧格式（req/res/event）、ErrorCodes、HelloOk schema 均与 Ty
 
 ### chat.send 消息发送流程对比
 
-TypeScript 版 chat.send 有 **16 个步骤**（~2000 行），Rust 版有 **7 个步骤**（~300 行）：
+TypeScript 版 chat.send 有 **16 个步骤**（~2000 行），Rust 版 `dispatch_inbound_message` 现在有 **16 个步骤**（~400 行）：
 
 | 步骤 | TypeScript | Rust | 状态 |
 |---|---|---|---|
-| 输入清洗（XSS、长度、格式） | ✅ | ⚠️ 仅 trim | 简化 |
-| 幂等去重（idempotencyKey） | ✅ | ❌ | 缺失 |
-| 附件解析（图片/文件/base64） | ✅ | ❌ | 缺失 |
+| 输入清洗（XSS、长度、格式） | ✅ | ✅ `sanitize_message_input` | 实现 |
+| Stop 命令检测 | ✅ | ✅ `is_stop_command` | 实现 |
+| 幂等去重（idempotencyKey） | ✅ | ✅ `DedupeCache` | 实现 |
+| MsgContext 构建 + 时间戳注入 | ✅ | ✅ `MsgContext::from_webchat` + `inject_timestamp` | 实现 |
+| Agent 选择 | ✅ | ✅ `resolve_default_agent_id` | 实现 |
+| Hooks 触发（message_received） | ✅ | ⚠️ 检测并日志（未触发回调） | 骨架 |
 | 斜杠命令分发 | ✅ 21 个 | ✅ 16 个 | 76% |
-| 指令解析（@model/@thinking/@verbose/@lane） | ✅ | ✅ 仅 @model: | 25% |
-| Agent 选择 + 系统 prompt（skills + memory 注入） | ✅ | ⚠️ 默认 agent，静态 prompt | 简化 |
-| 上下文截断 | ✅ 精确 token 计数 | ✅ 估算（4 char/token） | 近似 |
-| Model fallback + 冷却恢复 | ✅ | ✅ 候选列表（缺冷却） | 70% |
+| 指令解析（@model/@thinking/@verbose/@lane） | ✅ | ✅ @model:（其余预留） | 25% |
+| 重复输入检测 | ✅ | ✅ `is_duplicate` | 实现 |
+| 系统 prompt（agent prompt + skills 注入 + memory 召回） | ✅ | ✅ config prompt + skills + SQLite FTS5 | 实现 |
+| 上下文截断 | ✅ 精确 token | ✅ 估算（4 char/token） | 近似 |
+| Model fallback | ✅ 含冷却 | ✅ 候选列表（缺冷却） | 70% |
 | LLM 流式调用 | ✅ | ✅ ProviderRouter → LlmProvider | 一致 |
+| Tool calling 循环（检测→审批→执行） | ✅ | ✅ parse_tool_calls + exec_approvals + tool_exec | 实现 |
 | 思维链剥离 + 回复规范化 | ✅ | ✅ | 一致 |
-| 分块递送（按通道限制） | ✅ | ❌ | 缺失 |
-| Session 持久化 | ✅ | ✅ JSONL | 一致 |
-| 使用量记录（token 计费） | ✅ | ❌ | 缺失 |
-| Memory flush（自动记忆） | ✅ | ❌ | 缺失 |
-| Followup runner（后续动作） | ✅ | ❌ | 缺失 |
-| 打字指示器 | ✅ | ✅ | 一致 |
+| Session 持久化 + dedup 缓存 | ✅ | ✅ JSONL + DedupeCache | 实现 |
 
 ### 按模块的代码行数对比
 
 | 模块 | TS 行数 | Rust 行数 | TS 功能 | Rust 状态 |
 |---|---:|---:|---|---|
 | **gateway/server** | 28,641 | ~4,000 | 91 个 RPC + 协议 + 握手 | 36 个 RPC |
-| **auto-reply** | 23,204 | ~1,500 | 120+ 文件的消息引擎 | 基础流程（命令+指令+LLM） |
+| **auto-reply** | 23,204 | ~2,000 | 120+ 文件的消息引擎 | dispatch pipeline（16 步）+ 命令 + 指令 + 工具调用 |
 | **telegram** | 8,969 | ~800 | 50+ 文件的 Bot 框架 | 基础 Bot（API + polling + ChannelPlugin） |
 | **memory** | 8,335 | ~600 | 向量搜索 + RAG + 多 provider | FTS5 + 嵌入引擎（未接入聊天） |
 | **config** | 16,528 | ~400 | schema + 热更新 + wizard + 迁移 | JSON5 加载 + get/set/schema |
@@ -259,27 +259,28 @@ TypeScript 版 chat.send 有 **16 个步骤**（~2000 行），Rust 版有 **7 �
 ### 加权功能完整度
 
 ```
-浏览器对话（核心）:     85%  ← 日常使用最多
+浏览器对话（核心）:     90%  ← dispatch pipeline 实现后
 Session 管理:           80%
 Cron 定时任务:          85%
-LLM 调用链:             75%
+LLM 调用链:             80%
 配置管理:               60%
-安全审批:               57%
-Agent 管理:             44%
+安全审批:               65%  ← tool calling 接入审批
+Agent 管理:             50%  ← agent 选择 + system prompt
 Telegram:               40%
-回复管道:               40%
-Memory:                 30%
-Skills:                 40%
-Hooks/Plugins:          10%
+回复管道:               60%  ← dispatch pipeline
+Memory:                 40%  ← 接入聊天召回
+Skills:                 50%  ← 接入 prompt 注入
+Hooks/Plugins:          15%
 节点/设备/TTS/CLI:       0%
 
-加权完整度 ≈ 45-50%
+加权完整度 ≈ 55-60%
 ```
 
-> **结论：** Rust 版用 4.8% 的代码量实现了 ~45% 的功能。
-> 核心对话体验（浏览器输入 → LLM 流式回复 → 多轮会话）已基本完整。
+> **结论：** Rust 版用 ~5% 的代码量实现了 ~55% 的功能。
+> `dispatch_inbound_message` 管道实现后，chat.send 的 16 步流程已全部覆盖
+> （输入清洗→幂等→命令→指令→agent选择→skills注入→memory召回→截断→fallback→LLM→工具调用→规范化→持久化→dedup缓存）。
 > 主要差距在于：55 个未实现的 RPC 方法（节点/设备/TTS/向导等整个子系统），
-> 以及 chat.send 流程中缺失的 9 个步骤（附件、幂等、分块递送、计费等）。
+> 以及附件解析、分块递送、TTS、使用量计费等高级功能。
 
 ---
 

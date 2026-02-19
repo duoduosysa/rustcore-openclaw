@@ -10,8 +10,10 @@ use axum::routing::get;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
+use crate::auto_reply::sanitize::DedupeCache;
 use crate::config::types::OpenClawConfig;
 use crate::error::GatewayError;
+use crate::hooks::loader::HookRegistry;
 use crate::llm::router::ProviderRouter;
 use crate::logging::create_subsystem_logger;
 use crate::server::agent_store::AgentStore;
@@ -37,6 +39,8 @@ pub struct ServerState {
     pub cron_store: CronStore,
     pub exec_approvals: ExecApprovalStore,
     pub provider_router: Arc<ProviderRouter>,
+    pub dedupe: DedupeCache,
+    pub hook_registry: HookRegistry,
 }
 
 /// Create the axum Router with all HTTP + WS routes.
@@ -180,6 +184,8 @@ async fn ws_upgrade_handler(
             state.cron_store,
             state.exec_approvals,
             state.provider_router.clone(),
+            state.dedupe,
+            state.hook_registry,
             None,
         )
     })
@@ -235,6 +241,8 @@ pub async fn start_http_server(config: OpenClawConfig) -> Result<(), GatewayErro
         cron_store: CronStore::default(),
         exec_approvals: ExecApprovalStore::default(),
         provider_router,
+        dedupe: DedupeCache::default(),
+        hook_registry: HookRegistry::from_config(None),
     };
 
     let app = create_router(state);
@@ -304,6 +312,8 @@ mod tests {
             cron_store: CronStore::default(),
             exec_approvals: ExecApprovalStore::default(),
             provider_router: Arc::new(ProviderRouter::from_env()),
+            dedupe: DedupeCache::default(),
+            hook_registry: HookRegistry::from_config(None),
         }
     }
 

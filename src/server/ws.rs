@@ -76,6 +76,8 @@ pub async fn handle_ws_connection(
     cron_store: CronStore,
     exec_approvals: ExecApprovalStore,
     provider_router: Arc<ProviderRouter>,
+    dedupe: crate::auto_reply::sanitize::DedupeCache,
+    hook_registry: crate::hooks::loader::HookRegistry,
     client_ip: Option<String>,
 ) {
     let conn_id = Uuid::new_v4().to_string();
@@ -148,7 +150,7 @@ pub async fn handle_ws_connection(
                             }
                         } else {
                             // Authenticated: route request to method handlers
-                            handle_authenticated_message(text_str, &conn_id, &tx, &chat_store, &abort_registry, &agent_store, &cron_store, &exec_approvals, &provider_router).await;
+                            handle_authenticated_message(text_str, &conn_id, &tx, &chat_store, &abort_registry, &agent_store, &cron_store, &exec_approvals, &provider_router, &dedupe, &hook_registry).await;
                         }
                     }
                     Some(Ok(Message::Close(_))) | None => break,
@@ -302,6 +304,8 @@ async fn handle_authenticated_message(
     cron_store: &CronStore,
     exec_approvals: &ExecApprovalStore,
     provider_router: &Arc<ProviderRouter>,
+    dedupe: &crate::auto_reply::sanitize::DedupeCache,
+    hook_registry: &crate::hooks::loader::HookRegistry,
 ) {
     let parsed: serde_json::Value = match serde_json::from_str(text) {
         Ok(v) => v,
@@ -358,138 +362,66 @@ async fn handle_authenticated_message(
                 return;
             }
 
-            // Check if this is a slash command
-            if let Some(reply) = crate::auto_reply::commands::handle_slash_command(
-                &message,
+            // Build MsgContext (matching TypeScript MsgContext construction in chat.send)
+            let mut msg_ctx = crate::auto_reply::context::MsgContext::from_webchat(
                 &session_key,
-                chat_store,
-            )
-            .await
-            {
-                // Store user command + system reply in history
-                chat_store
-                    .append(&session_key, ChatMessage::user(&message))
-                    .await;
-                if !reply.is_empty() {
-                    chat_store
-                        .append(&session_key, ChatMessage::assistant(&reply))
-                        .await;
-                }
-                let msg_count = chat_store.message_count(&session_key).await;
-                // Ack
-                let _ = tx.send(
-                    serde_json::to_string(&ResponseFrame::success(
-                        &req_id,
-                        json!({"runId": run_id, "sessionKey": session_key, "messageCount": msg_count}),
-                    ))
-                    .unwrap(),
-                );
-                // Send reply as chat event
-                if !reply.is_empty() {
-                    let event = EventFrame::new(
-                        "chat",
-                        json!({"runId": run_id, "sessionKey": session_key, "seq": 0, "state": "delta", "delta": reply, "done": false}),
-                    );
-                    let _ = tx.send(serde_json::to_string(&event).unwrap());
-                }
-                let done_event = EventFrame::new(
-                    "chat",
-                    json!({"runId": run_id, "sessionKey": session_key, "seq": 1, "state": "final", "done": true}),
-                );
-                let _ = tx.send(serde_json::to_string(&done_event).unwrap());
-                return;
-            }
+                &message,
+                &run_id,
+                None, // sender_id (from client connect params, future)
+                None, // sender_name
+            );
 
-            // Check for input dedup (skip if identical to last user message)
-            let last_user = chat_store
-                .get_messages(&session_key)
-                .await
-                .iter()
-                .rev()
-                .find(|m| m.role == "user")
-                .map(|m| m.content.clone());
-            if crate::auto_reply::directives::is_duplicate(&message, last_user.as_deref()) {
-                let _ = tx.send(
-                    serde_json::to_string(&ResponseFrame::success(
-                        &req_id,
-                        json!({
-                            "runId": run_id, "sessionKey": session_key, "deduplicated": true,
-                        }),
-                    ))
-                    .unwrap(),
-                );
-                return;
-            }
-
-            // Parse @model: directive for per-message model override
-            let (model_override, effective_message) =
-                crate::auto_reply::directives::apply_directive(&message);
-
-            // Store original user message in session history
-            chat_store
-                .append(&session_key, ChatMessage::user(&message))
-                .await;
-
-            // Ack immediately
-            let msg_count = chat_store.message_count(&session_key).await;
+            // Ack immediately with runId
             let _ = tx.send(
                 serde_json::to_string(&ResponseFrame::success(
                     &req_id,
-                    json!({
-                        "runId": run_id,
-                        "sessionKey": session_key,
-                        "messageCount": msg_count,
-                    }),
+                    json!({"runId": run_id, "sessionKey": session_key, "status": "started"}),
                 ))
                 .unwrap(),
             );
 
-            // Send typing indicator
-            let typing_event = EventFrame::new(
-                "chat",
-                json!({
-                    "runId": run_id, "sessionKey": session_key, "typing": true,
-                }),
-            );
-            let _ = tx.send(serde_json::to_string(&typing_event).unwrap());
-
             // Register cancellation token for this run
             let cancel_token = abort_registry.register(&run_id).await;
 
-            // Call LLM in background via ProviderRouter → LlmProvider
+            // Build DispatchContext from server stores
+            let dispatch_ctx = crate::auto_reply::dispatch::DispatchContext {
+                chat_store: chat_store.clone(),
+                abort_registry: abort_registry.clone(),
+                provider_router: provider_router.clone(),
+                exec_approvals: exec_approvals.clone(),
+                dedupe: dedupe.clone(),
+                hook_registry: hook_registry.clone(),
+            };
+
+            // Dispatch through the full pipeline in background
             let tx2 = tx.clone();
             let run_id2 = run_id.clone();
-            let session_key2 = session_key.clone();
-            let store2 = chat_store.clone();
             let abort_reg2 = abort_registry.clone();
-            let router2 = provider_router.clone();
             tokio::spawn(async move {
-                let log = create_subsystem_logger("gateway/chat");
-                match call_llm_streaming(
-                    &session_key2,
-                    &run_id2,
+                let result = crate::auto_reply::dispatch::dispatch_inbound_message(
+                    &mut msg_ctx,
+                    &dispatch_ctx,
                     &tx2,
-                    &store2,
                     cancel_token,
-                    model_override.as_deref(),
-                    &router2,
                 )
-                .await
-                {
-                    Ok(()) => log.debug(&format!("chat.send done run={run_id2}")),
-                    Err(e) => {
+                .await;
+
+                if let Some(ref e) = result.error {
+                    if !result.slash_command_handled && !result.deduplicated {
+                        let log = create_subsystem_logger("gateway/chat");
                         log.error(&format!("chat.send error: {e}"));
                         let event = EventFrame::new(
                             "chat",
                             json!({
-                                "runId": run_id2, "sessionKey": session_key2,
+                                "runId": run_id2, "sessionKey": result.session_key,
                                 "seq": 0, "state": "error", "errorMessage": e
                             }),
                         );
                         let _ = tx2.send(serde_json::to_string(&event).unwrap());
                     }
                 }
-                // Clean up from registry
+
+                // Clean up from abort registry
                 abort_reg2.remove(&run_id2).await;
             });
         }
@@ -1325,189 +1257,9 @@ async fn handle_authenticated_message(
     }
 }
 
-/// Call the LLM via ProviderRouter → LlmProvider::chat_stream.
-/// This is the proper call chain matching TypeScript:
-///   chat.send → agent-runner → model-fallback → LLM provider
-/// Reads full conversation history from ChatSessionStore for multi-turn.
-/// Checks CancellationToken to support chat.abort.
-async fn call_llm_streaming(
-    session_key: &str,
-    run_id: &str,
-    ws_tx: &mpsc::UnboundedSender<String>,
-    chat_store: &ChatSessionStore,
-    cancel: tokio_util::sync::CancellationToken,
-    model_override: Option<&str>,
-    router: &ProviderRouter,
-) -> Result<(), String> {
-    use crate::agent::failover_error::classify_failover_reason;
-    use crate::agent::scope::ModelRef;
-    use crate::llm::provider::{
-        ChatDelta, ChatMessage as LlmChatMessage, ChatOptions, ChatRole, LlmError,
-    };
-
-    let log = create_subsystem_logger("gateway/llm");
-
-    // Resolve primary model + fallback candidates
-    let cfg = crate::config::loader::load_config().unwrap_or_default();
-    let default_model = cfg
-        .primary_model()
-        .unwrap_or_else(|| "openai/qwen3-235b-a22b".to_string());
-    let model_str = model_override.unwrap_or(&default_model);
-
-    // Build candidate list: primary + fallbacks from config
-    let mut candidates: Vec<String> = vec![model_str.to_string()];
-    if model_override.is_none() {
-        // Only add fallbacks when not using a per-message override
-        candidates.extend(cfg.fallback_models());
-    }
-
-    // Find the first available provider
-    let mut model_ref = None;
-    let mut provider = None;
-    for candidate in &candidates {
-        if let Some(mref) = ModelRef::parse(candidate) {
-            if let Some(p) = router.get_provider(&mref) {
-                log.debug(&format!("resolved provider={} for {candidate}", p.name()));
-                model_ref = Some(mref);
-                provider = Some(p);
-                break;
-            } else {
-                log.warn(&format!(
-                    "provider not configured for candidate: {candidate}"
-                ));
-            }
-        }
-    }
-
-    let model_ref = model_ref.ok_or_else(|| {
-        format!("no provider available for any candidate: {:?}. Set API key in config.json5 under llm.<provider>.apiKey", candidates)
-    })?;
-    let provider = provider.unwrap();
-
-    // Truncate context if it exceeds token budget
-    let max_context_tokens: usize = 120_000;
-    let removed = chat_store
-        .truncate_to_token_budget(session_key, max_context_tokens)
-        .await;
-    if removed > 0 {
-        log.info(&format!(
-            "truncated {removed} old messages from session={session_key}"
-        ));
-    }
-
-    // Build messages from session history using LlmProvider's ChatMessage type
-    let history = chat_store.get_messages(session_key).await;
-    let messages: Vec<LlmChatMessage> = history
-        .iter()
-        .map(|m| LlmChatMessage {
-            role: match m.role.as_str() {
-                "system" => ChatRole::System,
-                "assistant" => ChatRole::Assistant,
-                _ => ChatRole::User,
-            },
-            content: m.content.clone(),
-        })
-        .collect();
-
-    let msg_count = messages.len();
-    log.info(&format!(
-        "calling provider={} model={} messages={msg_count}",
-        provider.name(),
-        model_ref.model
-    ));
-
-    let opts = ChatOptions {
-        model: model_ref.model.clone(),
-        ..Default::default()
-    };
-
-    // Create a delta channel for the provider to stream into
-    let (delta_tx, mut delta_rx) = mpsc::unbounded_channel::<ChatDelta>();
-
-    // Run LLM provider stream and delta forwarding concurrently with cancellation
-    let mut full_response = String::new();
-    let mut seq: u64 = 0;
-    let mut aborted = false;
-    let mut provider_error: Option<String> = None;
-
-    // Pin the provider future so we can poll it in select!
-    let provider_fut = provider.chat_stream(messages, opts, delta_tx);
-    tokio::pin!(provider_fut);
-    let mut provider_done = false;
-
-    loop {
-        tokio::select! {
-            _ = cancel.cancelled() => {
-                aborted = true;
-                break;
-            }
-            result = &mut provider_fut, if !provider_done => {
-                provider_done = true;
-                if let Err(e) = result {
-                    provider_error = Some(e.to_string());
-                }
-            }
-            delta = delta_rx.recv() => {
-                match delta {
-                    Some(d) => {
-                        if !d.content.is_empty() {
-                            full_response.push_str(&d.content);
-                            let event = EventFrame::new(
-                                "chat",
-                                json!({
-                                    "runId": run_id, "sessionKey": session_key,
-                                    "seq": seq, "state": "delta",
-                                    "delta": d.content, "done": false
-                                }),
-                            );
-                            seq += 1;
-                            let _ = ws_tx.send(serde_json::to_string(&event).unwrap());
-                        }
-                        if d.done {
-                            break;
-                        }
-                    }
-                    None => break, // channel closed (provider finished)
-                }
-            }
-        }
-    }
-
-    // If provider had an error and we got no response, propagate it
-    if let Some(e) = provider_error {
-        if full_response.is_empty() {
-            return Err(format!("LLM error: {e}"));
-        }
-        log.error(&format!("LLM stream error (partial response saved): {e}"));
-    }
-
-    // Store response (with thinking tokens stripped and normalized)
-    let cleaned = crate::auto_reply::directives::normalize_reply(
-        &crate::auto_reply::directives::strip_thinking_tokens(&full_response),
-    );
-    if !cleaned.is_empty() {
-        chat_store
-            .append(session_key, ChatMessage::assistant(&cleaned))
-            .await;
-    }
-
-    // Send final/aborted event
-    if aborted {
-        let event = EventFrame::new(
-            "chat",
-            json!({"runId": run_id, "sessionKey": session_key, "seq": seq, "state": "aborted", "done": true}),
-        );
-        let _ = ws_tx.send(serde_json::to_string(&event).unwrap());
-        log.info(&format!("aborted run={run_id}"));
-    } else {
-        let event = EventFrame::new(
-            "chat",
-            json!({"runId": run_id, "sessionKey": session_key, "seq": seq, "state": "final", "done": true}),
-        );
-        let _ = ws_tx.send(serde_json::to_string(&event).unwrap());
-    }
-    Ok(())
-}
+// NOTE: call_llm_streaming has been removed.
+// LLM calls now go through auto_reply::dispatch::dispatch_inbound_message
+// which provides the full 16-step pipeline matching TypeScript's dispatchInboundMessage.
 
 fn chrono_ts() -> u64 {
     std::time::SystemTime::now()
