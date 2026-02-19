@@ -2,9 +2,9 @@
 
 Rust rewrite of the OpenClaw Gateway core runtime, targeting minimal memory usage for embedded/低功耗设备 (Pi Zero 2 W, RK3588, etc.).
 
-## Status: Phase 14 Complete + 16 Refactors + Web Search + WASM Plugin System (508 tests pass)
+## Status: Phase 14 Complete + 16 Refactors + Web Search + WASM Plugin System + Gateway Infra (508 tests pass)
 
-~16,000 行 Rust 代码，84 个源文件，508 个测试（390 unit + 118 integration）。所有模块已接入运行时。
+~17,500 行 Rust 代码，92 个源文件，508 个测试（390 unit + 118 integration）。所有模块已接入运行时。
 
 ### 核心数字
 
@@ -17,6 +17,7 @@ Rust rewrite of the OpenClaw Gateway core runtime, targeting minimal memory usag
 | **LLM 提供者** | 3+ | 3（OpenAI/阿里云、Anthropic、Ollama） | 100% |
 | **工具调用** | web_search + 20+ 工具 | web_search（博查 Bocha API） | ~5% |
 | **WASM 插件** | 37 个 TS 扩展 （TS 版固化了 7 个通道 + 插件化了 37 个扩展。Rust 版目前固化了 2 个（Web + Telegram），插件化了 3 个（Matrix + Zalo + Voice Call）。）| 3 个 Rust WASM 插件（Matrix/Zalo/Voice Call） | 8% |
+| **Gateway 基础设施** | 鉴权+热重载+发现+Tailscale+模型目录+维护 | 8 个模块全部实现 | 100% |
 | **测试** | ~800+ | 508 | ~63% |
 
 ### 已实现的 36 个 RPC 方法
@@ -56,7 +57,14 @@ Rust rewrite of the OpenClaw Gateway core runtime, targeting minimal memory usag
 | **Telegram** | 基础 Bot（long polling + 4 命令 + ChannelPlugin） | 40% |
 | **Memory** | SQLite FTS5 + 向量嵌入引擎 + MMR + 聊天自动召回 | 40% |
 | **Skills** | SKILL.md 解析 + /skills 列表 + prompt 注入 | 50% |
-| **Hooks / Plugins** | WASM 插件系统：WIT 接口 + discovery + loader + registry + 3 插件 | 40% |
+| **Hooks / Plugins** | WASM 插件 + Hook 事件系统（register_handler + trigger_hook） | 55% |
+| **RPC 鉴权** | scope/role 粒度控制（5 个 scope + method set 匹配） | 100% |
+| **Config 热重载** | 文件轮询 + mtime/hash 变化检测 + watch 广播 | 100% |
+| **通道健康监控** | 定时轮询通道状态 + 变化事件 | 100% |
+| **LAN 发现** | UDP 多播 beacon + mDNS/Bonjour 广告 | 100% |
+| **Tailscale** | CLI 状态检测 + serve/funnel 暴露 + 清理 | 100% |
+| **模型目录** | OpenAI/Ollama API 拉取 + Anthropic 硬编码 + TTL 缓存 | 100% |
+| **维护定时器** | tick keepalive + dedupe eviction | 100% |
 | **Auth Profiles** | 多 key 管理 + 冷却机制（集成进 ProviderRouter，未活跃轮换） | 20% |
 
 ### 完全未实现（0%）
@@ -340,14 +348,19 @@ rustcore/src/
 ├── config/                  # 🟢 配置系统
 │   ├── types.rs             # 🟢 配置结构体 + LLM 密钥 + fallback_models()
 │   ├── loader.rs            # 🟢 JSON5 加载/写入 + config_hash
-│   └── paths.rs             # 🟢 状态/会话/技能路径解析
+│   ├── paths.rs             # 🟢 状态/会话/技能路径解析
+│   └── watcher.rs           # 🟢 配置热重载（文件轮询 + mtime/hash + watch 广播）
 ├── server/                  # 🟢 HTTP + WS 服务器
 │   ├── http.rs              # 🟢 路由 + ServerState（含所有 store）
 │   ├── ws.rs                # 🟢 WS 握手 + 36 个 RPC 方法 + call_llm_streaming
 │   ├── auth.rs              # 🟢 鉴权：令牌/密码/本地回环
+│   ├── authorize.rs         # 🟢 RPC 方法鉴权（5 scope + method set 匹配）
 │   ├── protocol.rs          # 🟢 协议帧类型（req/res/event）
 │   ├── chat_store.rs        # 🟢 会话存储 + JSONL 持久化 + token 截断
-│   └── methods.rs           # 🟢 ChatAbortRegistry + MethodContext
+│   ├── methods.rs           # 🟢 ChatAbortRegistry + MethodContext
+│   ├── discovery.rs         # 🟡 LAN 发现（UDP 多播 beacon + mDNS 广告）
+│   ├── tailscale.rs         # 🟡 Tailscale CLI 集成（状态/serve/funnel）
+│   └── maintenance.rs       # 🟡 维护定时器（tick + dedupe eviction）
 │
 │ ── 🟡 管理功能（RPC/命令，运行时调用）──────────────
 │
@@ -361,7 +374,8 @@ rustcore/src/
 │   ├── openai.rs            # 🟡 OpenAI/阿里云 SSE 流式调用 + delta.tool_calls 解析
 │   ├── anthropic.rs         # 🟡 Anthropic Messages API
 │   ├── ollama.rs            # 🟡 Ollama 本地模型
-│   └── router.rs            # 🟡 ProviderRouter + AuthProfileStore
+│   ├── router.rs            # 🟡 ProviderRouter + AuthProfileStore
+│   └── model_catalog.rs     # 🟡 动态模型目录（OpenAI/Ollama 拉取 + Anthropic 硬编码 + TTL 缓存）
 ├── agent/                   # 🟡 Agent 引擎
 │   ├── scope.rs             # 🟡 ModelRef 解析（ws.rs 调用）
 │   ├── runner.rs            # 🟡 AgentRunner（用 ChatSessionStore）
@@ -443,10 +457,10 @@ rustcore/extensions/          # 🔵 WASM 插件（独立 Rust crate）
 
 | 类别 | 文件数 | 运行时状态 |
 |---|---|---|
-| 🟢 **核心** | 14 | 浏览器对话必须（含 dispatch + context + web_search） |
-| 🟡 **有用** | 58 | 全部已接入运行时（RPC/命令/启动初始化 + 插件框架） |
+| 🟢 **核心** | 18 | 浏览器对话必须（含 dispatch + 鉴权 + 配置热重载 + 维护定时器） |
+| 🟡 **有用** | 62 | 全部已接入运行时（RPC/命令/插件框架 + 发现/Tailscale/模型目录） |
 | 🔵 **扩展** | 12 | Telegram + 3 个 WASM 插件（Matrix/Zalo/Voice Call） |
-| **总计** | **84** | 含少量骨架代码（TTS/ReplyDispatcher） |
+| **总计** | **92** | 含少量骨架代码（TTS/ReplyDispatcher） |
 
 ---
 

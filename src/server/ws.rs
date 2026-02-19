@@ -11,6 +11,7 @@ use crate::llm::router::ProviderRouter;
 use crate::logging::create_subsystem_logger;
 use crate::server::agent_store::AgentStore;
 use crate::server::auth::{ResolvedGatewayAuth, authorize_gateway_connect};
+use crate::server::authorize::{ClientConnect, authorize_method};
 use crate::server::chat_store::{ChatMessage, ChatSessionStore};
 use crate::server::cron_store::CronStore;
 use crate::server::exec_approvals::ExecApprovalStore;
@@ -110,6 +111,7 @@ pub async fn handle_ws_connection(
     // Step 2: Wait for connect request (with timeout)
     let mut authenticated = false;
     let mut client_label = String::new();
+    let mut client_connect = ClientConnect::default();
 
     use futures_util::StreamExt;
     let handshake_timeout = tokio::time::sleep(std::time::Duration::from_secs(10));
@@ -130,9 +132,10 @@ pub async fn handle_ws_connection(
                                 text_str, &conn_id, &auth, &tx,
                                 client_ip.as_deref(),
                             ) {
-                                ConnectResult::Ok(label) => {
+                                ConnectResult::Ok(label, connect) => {
                                     authenticated = true;
                                     client_label = label;
+                                    client_connect = connect;
                                     // Cancel handshake timeout by resetting to far future
                                     handshake_timeout.as_mut().reset(tokio::time::Instant::now() + std::time::Duration::from_secs(86400 * 365));
                                     let client = WsClient {
@@ -150,7 +153,7 @@ pub async fn handle_ws_connection(
                             }
                         } else {
                             // Authenticated: route request to method handlers
-                            handle_authenticated_message(text_str, &conn_id, &tx, &chat_store, &abort_registry, &agent_store, &cron_store, &exec_approvals, &provider_router, &dedupe, &hook_registry).await;
+                            handle_authenticated_message(text_str, &conn_id, &tx, &client_connect, &chat_store, &abort_registry, &agent_store, &cron_store, &exec_approvals, &provider_router, &dedupe, &hook_registry).await;
                         }
                     }
                     Some(Ok(Message::Close(_))) | None => break,
@@ -167,7 +170,7 @@ pub async fn handle_ws_connection(
 }
 
 enum ConnectResult {
-    Ok(String),
+    Ok(String, ClientConnect),
     Failed,
 }
 
@@ -290,7 +293,23 @@ fn handle_connect_request(
 
     let _ = tx.send(serde_json::to_string(&ResponseFrame::success(&req_id, hello_ok)).unwrap());
 
-    ConnectResult::Ok(client_display.to_string())
+    // Extract role and scopes from connect params
+    let role = params
+        .get("role")
+        .and_then(|v| v.as_str())
+        .unwrap_or("operator")
+        .to_string();
+    let scopes = params
+        .get("scopes")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_else(|| vec![crate::server::authorize::ADMIN_SCOPE.to_string()]);
+
+    ConnectResult::Ok(client_display.to_string(), ClientConnect { role, scopes })
 }
 
 /// Handle messages after authentication.
@@ -298,6 +317,7 @@ async fn handle_authenticated_message(
     text: &str,
     _conn_id: &str,
     tx: &mpsc::UnboundedSender<String>,
+    client: &ClientConnect,
     chat_store: &ChatSessionStore,
     abort_registry: &ChatAbortRegistry,
     agent_store: &AgentStore,
@@ -323,6 +343,12 @@ async fn handle_authenticated_message(
         .to_string();
     let method = parsed.get("method").and_then(|v| v.as_str()).unwrap_or("");
     let params = parsed.get("params").cloned().unwrap_or(json!({}));
+
+    // RPC authorization check
+    if let Some(err) = authorize_method(method, client) {
+        let _ = tx.send(serde_json::to_string(&ResponseFrame::error(&req_id, err)).unwrap());
+        return;
+    }
 
     match method {
         "health" => {
