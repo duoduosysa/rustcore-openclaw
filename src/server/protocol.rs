@@ -119,6 +119,38 @@ pub const GATEWAY_METHODS: &[&str] = &[
     "agents.files.get",
     "agents.files.set",
     "agents.identity.get",
+    "tts.status",
+    "tts.enable",
+    "tts.disable",
+    "tts.convert",
+    "tts.setProvider",
+    "tts.providers",
+    "wizard.start",
+    "wizard.next",
+    "wizard.cancel",
+    "wizard.status",
+    "node.pair.request",
+    "node.pair.list",
+    "node.pair.approve",
+    "node.pair.reject",
+    "node.pair.verify",
+    "node.rename",
+    "node.list",
+    "node.describe",
+    "node.invoke",
+    "node.invoke.result",
+    "node.event",
+    "device.pair.list",
+    "device.pair.approve",
+    "device.pair.reject",
+    "device.token.rotate",
+    "device.token.revoke",
+    "talk.config",
+    "talk.mode",
+    "browser.request",
+    "voicewake.get",
+    "voicewake.set",
+    "update.run",
 ];
 
 /// Gateway events list.
@@ -220,7 +252,23 @@ mod tests {
         assert!(GATEWAY_METHODS.contains(&"channels.status"));
         assert!(GATEWAY_METHODS.contains(&"usage.status"));
         assert!(GATEWAY_METHODS.contains(&"agents.files.list"));
-        assert_eq!(GATEWAY_METHODS.len(), 45);
+        assert!(GATEWAY_METHODS.contains(&"tts.status"));
+        assert!(GATEWAY_METHODS.contains(&"tts.providers"));
+        assert!(GATEWAY_METHODS.contains(&"wizard.start"));
+        assert!(GATEWAY_METHODS.contains(&"wizard.status"));
+        assert!(GATEWAY_METHODS.contains(&"node.pair.request"));
+        assert!(GATEWAY_METHODS.contains(&"node.list"));
+        assert!(GATEWAY_METHODS.contains(&"node.invoke"));
+        assert!(GATEWAY_METHODS.contains(&"node.event"));
+        assert!(GATEWAY_METHODS.contains(&"device.pair.list"));
+        assert!(GATEWAY_METHODS.contains(&"device.token.revoke"));
+        assert!(GATEWAY_METHODS.contains(&"talk.config"));
+        assert!(GATEWAY_METHODS.contains(&"talk.mode"));
+        assert!(GATEWAY_METHODS.contains(&"browser.request"));
+        assert!(GATEWAY_METHODS.contains(&"voicewake.get"));
+        assert!(GATEWAY_METHODS.contains(&"voicewake.set"));
+        assert!(GATEWAY_METHODS.contains(&"update.run"));
+        assert_eq!(GATEWAY_METHODS.len(), 77);
     }
 
     #[test]

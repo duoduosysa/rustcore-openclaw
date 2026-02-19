@@ -33,6 +33,10 @@ assert_cmd = "2.1.2"
 predicates = "3.1.4"
 tempfile = "3"
 
+[lib]
+name = "openclaw_gateway"
+path = "src/lib.rs"
+
 [[bin]]
 name = "openclaw-gateway"
 path = "src/main.rs"

@@ -22,9 +22,12 @@ use crate::server::agent_store::AgentStore;
 use crate::server::auth::{ResolvedGatewayAuth, resolve_gateway_auth};
 use crate::server::chat_store::ChatSessionStore;
 use crate::server::cron_store::CronStore;
+use crate::server::device_registry::DeviceRegistry;
 use crate::server::exec_approvals::ExecApprovalStore;
 use crate::server::methods::ChatAbortRegistry;
 use crate::server::node_registry::NodeRegistry;
+use crate::server::plugin_registry::PluginRegistry;
+use crate::server::wizard::WizardSessionTracker;
 use crate::server::ws::{ClientRegistry, broadcast_shutdown, handle_ws_connection};
 use crate::version;
 
@@ -43,6 +46,10 @@ pub struct ServerState {
     pub provider_router: Arc<ProviderRouter>,
     pub dedupe: DedupeCache,
     pub hook_registry: HookRegistry,
+    pub wizard_tracker: WizardSessionTracker,
+    pub node_registry: NodeRegistry,
+    pub device_registry: DeviceRegistry,
+    pub plugin_registry: PluginRegistry,
 }
 
 /// Create the axum Router with all HTTP + WS routes.
@@ -201,6 +208,10 @@ async fn ws_upgrade_handler(
             state.provider_router.clone(),
             state.dedupe,
             state.hook_registry,
+            state.wizard_tracker,
+            state.node_registry,
+            state.device_registry,
+            state.plugin_registry,
             None,
         )
     })
@@ -403,6 +414,10 @@ pub async fn start_http_server(config: OpenClawConfig) -> Result<(), GatewayErro
         provider_router,
         dedupe: DedupeCache::default(),
         hook_registry: HookRegistry::from_config(None),
+        wizard_tracker: WizardSessionTracker::default(),
+        node_registry: NodeRegistry::default(),
+        device_registry: DeviceRegistry::default(),
+        plugin_registry: PluginRegistry::default(),
     };
 
     // Clone clients for shutdown handler before state is moved into router
@@ -489,6 +504,10 @@ mod tests {
             provider_router: Arc::new(ProviderRouter::from_env()),
             dedupe: DedupeCache::default(),
             hook_registry: HookRegistry::from_config(None),
+            wizard_tracker: WizardSessionTracker::default(),
+            node_registry: NodeRegistry::default(),
+            device_registry: DeviceRegistry::default(),
+            plugin_registry: PluginRegistry::default(),
         }
     }
 

@@ -120,6 +120,10 @@ pub async fn handle_ws_connection(
     provider_router: Arc<ProviderRouter>,
     dedupe: crate::auto_reply::sanitize::DedupeCache,
     hook_registry: crate::hooks::loader::HookRegistry,
+    wizard_tracker: crate::server::wizard::WizardSessionTracker,
+    node_registry: crate::server::node_registry::NodeRegistry,
+    device_registry: crate::server::device_registry::DeviceRegistry,
+    plugin_registry: crate::server::plugin_registry::PluginRegistry,
     client_ip: Option<String>,
 ) {
     let conn_id = Uuid::new_v4().to_string();
@@ -198,7 +202,7 @@ pub async fn handle_ws_connection(
                             }
                         } else {
                             // Authenticated: route request to method handlers
-                            handle_authenticated_message(text_str, &conn_id, &tx, &client_connect, &chat_store, &abort_registry, &agent_store, &cron_store, &exec_approvals, &provider_router, &dedupe, &hook_registry).await;
+                            handle_authenticated_message(text_str, &conn_id, &tx, &client_connect, &chat_store, &abort_registry, &agent_store, &cron_store, &exec_approvals, &provider_router, &dedupe, &hook_registry, &wizard_tracker, &node_registry, &device_registry, &plugin_registry).await;
                         }
                     }
                     Some(Ok(Message::Ping(data))) => {
@@ -430,6 +434,10 @@ async fn handle_authenticated_message(
     provider_router: &Arc<ProviderRouter>,
     dedupe: &crate::auto_reply::sanitize::DedupeCache,
     hook_registry: &crate::hooks::loader::HookRegistry,
+    wizard_tracker: &crate::server::wizard::WizardSessionTracker,
+    node_registry: &crate::server::node_registry::NodeRegistry,
+    device_registry: &crate::server::device_registry::DeviceRegistry,
+    plugin_registry: &crate::server::plugin_registry::PluginRegistry,
 ) {
     let parsed: serde_json::Value = match serde_json::from_str(text) {
         Ok(v) => v,
@@ -1576,17 +1584,1150 @@ async fn handle_authenticated_message(
             );
         }
 
-        _ => {
+        // ── 3.5: Talk subsystem (2 RPC) ──
+        // Matches TS `src/gateway/server-methods/talk.ts`
+        "talk.config" => {
+            let cfg = crate::config::loader::load_config().unwrap_or_default();
+            let talk = cfg.talk.as_ref().map(|t| {
+                let mut map = serde_json::Map::new();
+                if let Some(ref v) = t.voice_id {
+                    map.insert("voiceId".into(), json!(v));
+                }
+                if let Some(ref v) = t.model_id {
+                    map.insert("modelId".into(), json!(v));
+                }
+                if let Some(ref v) = t.output_format {
+                    map.insert("outputFormat".into(), json!(v));
+                }
+                if let Some(v) = t.interrupt_on_speech {
+                    map.insert("interruptOnSpeech".into(), json!(v));
+                }
+                serde_json::Value::Object(map)
+            });
             let _ = tx.send(
-                serde_json::to_string(&ResponseFrame::error(
+                serde_json::to_string(&ResponseFrame::success(
                     &req_id,
-                    error_shape(
-                        ErrorCode::InvalidRequest,
-                        &format!("unknown method: {method}"),
-                    ),
+                    json!({"config": {"talk": talk}}),
                 ))
                 .unwrap(),
             );
+        }
+        "talk.mode" => {
+            let enabled = params
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let phase = params
+                .get("phase")
+                .and_then(|v| v.as_str())
+                .map(String::from);
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            let payload = json!({"enabled": enabled, "phase": phase, "ts": now});
+            let _ =
+                tx.send(serde_json::to_string(&ResponseFrame::success(&req_id, payload)).unwrap());
+        }
+
+        // ── 3.6: Browser automation (1 RPC) ──
+        // Matches TS `src/gateway/server-methods/browser.ts`
+        "browser.request" => {
+            let method_raw = params
+                .get("method")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_uppercase();
+            let path = params
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if method_raw.is_empty() || path.is_empty() {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::InvalidRequest, "method and path are required"),
+                    ))
+                    .unwrap(),
+                );
+            } else if method_raw != "GET" && method_raw != "POST" && method_raw != "DELETE" {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(
+                            ErrorCode::InvalidRequest,
+                            "method must be GET, POST, or DELETE",
+                        ),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                // Stub: browser control service not yet implemented in Rust
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::Unavailable, "browser control is disabled"),
+                    ))
+                    .unwrap(),
+                );
+            }
+        }
+
+        // ── 3.7: Voicewake (2 RPC) + Update (1 RPC) ──
+        // Matches TS `src/gateway/server-methods/voicewake.ts` + `update.ts`
+        "voicewake.get" => {
+            // Stub: returns empty triggers
+            let _ = tx.send(
+                serde_json::to_string(&ResponseFrame::success(&req_id, json!({"triggers": []})))
+                    .unwrap(),
+            );
+        }
+        "voicewake.set" => {
+            let triggers = params.get("triggers").and_then(|v| v.as_array()).map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.trim().to_lowercase()))
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<String>>()
+            });
+            match triggers {
+                Some(t) => {
+                    let _ = tx.send(
+                        serde_json::to_string(&ResponseFrame::success(
+                            &req_id,
+                            json!({"triggers": t}),
+                        ))
+                        .unwrap(),
+                    );
+                }
+                None => {
+                    let _ = tx.send(
+                        serde_json::to_string(&ResponseFrame::error(
+                            &req_id,
+                            error_shape(
+                                ErrorCode::InvalidRequest,
+                                "voicewake.set requires triggers: string[]",
+                            ),
+                        ))
+                        .unwrap(),
+                    );
+                }
+            }
+        }
+        "update.run" => {
+            // Stub: update runner not yet implemented in Rust
+            let _ = tx.send(serde_json::to_string(&ResponseFrame::success(&req_id, json!({
+                "ok": false,
+                "result": {"status": "error", "mode": "unknown", "reason": "update not implemented in rust gateway", "steps": [], "durationMs": 0},
+            }))).unwrap());
+        }
+
+        // ── 3.4: Device subsystem (5 RPC) ──
+        // Matches TS `src/gateway/server-methods/devices.ts`
+        "device.pair.list" => {
+            let (pending, paired) = device_registry.list().await;
+            let _ = tx.send(
+                serde_json::to_string(&ResponseFrame::success(
+                    &req_id,
+                    json!({"pending": pending, "paired": paired}),
+                ))
+                .unwrap(),
+            );
+        }
+        "device.pair.approve" => {
+            let request_id = params
+                .get("requestId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if request_id.is_empty() {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::InvalidRequest, "requestId required"),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                match device_registry.approve(&request_id).await {
+                    Some((rid, device)) => {
+                        let _ = tx.send(
+                            serde_json::to_string(&ResponseFrame::success(
+                                &req_id,
+                                json!({"requestId": rid, "device": device}),
+                            ))
+                            .unwrap(),
+                        );
+                    }
+                    None => {
+                        let _ = tx.send(
+                            serde_json::to_string(&ResponseFrame::error(
+                                &req_id,
+                                error_shape(ErrorCode::InvalidRequest, "unknown requestId"),
+                            ))
+                            .unwrap(),
+                        );
+                    }
+                }
+            }
+        }
+        "device.pair.reject" => {
+            let request_id = params
+                .get("requestId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if request_id.is_empty() {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::InvalidRequest, "requestId required"),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                match device_registry.reject(&request_id).await {
+                    Some((rid, did)) => {
+                        let _ = tx.send(
+                            serde_json::to_string(&ResponseFrame::success(
+                                &req_id,
+                                json!({"requestId": rid, "deviceId": did}),
+                            ))
+                            .unwrap(),
+                        );
+                    }
+                    None => {
+                        let _ = tx.send(
+                            serde_json::to_string(&ResponseFrame::error(
+                                &req_id,
+                                error_shape(ErrorCode::InvalidRequest, "unknown requestId"),
+                            ))
+                            .unwrap(),
+                        );
+                    }
+                }
+            }
+        }
+        "device.token.rotate" => {
+            let device_id = params
+                .get("deviceId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let role = params
+                .get("role")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if device_id.is_empty() || role.is_empty() {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::InvalidRequest, "deviceId and role required"),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                let scopes = params.get("scopes").and_then(|v| v.as_array()).map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                });
+                match device_registry
+                    .rotate_token(&device_id, &role, scopes)
+                    .await
+                {
+                    Some(token) => {
+                        let _ = tx.send(serde_json::to_string(&ResponseFrame::success(&req_id, json!({
+                            "deviceId": device_id, "role": token.role, "token": token.token,
+                            "scopes": token.scopes, "rotatedAtMs": token.rotated_at_ms.unwrap_or(token.created_at_ms),
+                        }))).unwrap());
+                    }
+                    None => {
+                        let _ = tx.send(
+                            serde_json::to_string(&ResponseFrame::error(
+                                &req_id,
+                                error_shape(ErrorCode::InvalidRequest, "unknown deviceId/role"),
+                            ))
+                            .unwrap(),
+                        );
+                    }
+                }
+            }
+        }
+        "device.token.revoke" => {
+            let device_id = params
+                .get("deviceId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let role = params
+                .get("role")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if device_id.is_empty() || role.is_empty() {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::InvalidRequest, "deviceId and role required"),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                match device_registry.revoke_token(&device_id, &role).await {
+                    Some(token) => {
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_millis() as u64;
+                        let _ = tx.send(serde_json::to_string(&ResponseFrame::success(&req_id, json!({
+                            "deviceId": device_id, "role": token.role, "revokedAtMs": token.revoked_at_ms.unwrap_or(now),
+                        }))).unwrap());
+                    }
+                    None => {
+                        let _ = tx.send(
+                            serde_json::to_string(&ResponseFrame::error(
+                                &req_id,
+                                error_shape(ErrorCode::InvalidRequest, "unknown deviceId/role"),
+                            ))
+                            .unwrap(),
+                        );
+                    }
+                }
+            }
+        }
+
+        // ── 3.3: Node subsystem (11 RPC) ──
+        // Matches TS `src/gateway/server-methods/nodes.ts`
+        "node.pair.request" => {
+            use crate::server::node_registry::PairingRequest;
+            let node_id = params
+                .get("nodeId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if node_id.is_empty() {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::InvalidRequest, "nodeId required"),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64;
+                let is_repair = node_registry.get_paired(&node_id).await.is_some();
+                let req = PairingRequest {
+                    request_id: uuid::Uuid::new_v4().to_string(),
+                    node_id: node_id.clone(),
+                    display_name: params
+                        .get("displayName")
+                        .and_then(|v| v.as_str())
+                        .map(String::from),
+                    platform: params
+                        .get("platform")
+                        .and_then(|v| v.as_str())
+                        .map(String::from),
+                    version: params
+                        .get("version")
+                        .and_then(|v| v.as_str())
+                        .map(String::from),
+                    core_version: params
+                        .get("coreVersion")
+                        .and_then(|v| v.as_str())
+                        .map(String::from),
+                    ui_version: params
+                        .get("uiVersion")
+                        .and_then(|v| v.as_str())
+                        .map(String::from),
+                    device_family: params
+                        .get("deviceFamily")
+                        .and_then(|v| v.as_str())
+                        .map(String::from),
+                    model_identifier: params
+                        .get("modelIdentifier")
+                        .and_then(|v| v.as_str())
+                        .map(String::from),
+                    caps: params.get("caps").and_then(|v| v.as_array()).map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(String::from))
+                            .collect()
+                    }),
+                    commands: params.get("commands").and_then(|v| v.as_array()).map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(String::from))
+                            .collect()
+                    }),
+                    remote_ip: params
+                        .get("remoteIp")
+                        .and_then(|v| v.as_str())
+                        .map(String::from),
+                    silent: params.get("silent").and_then(|v| v.as_bool()),
+                    is_repair,
+                    ts: now,
+                };
+                let (result, created) = node_registry.request_pairing(req).await;
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::success(
+                        &req_id,
+                        json!({"status": "pending", "request": result, "created": created}),
+                    ))
+                    .unwrap(),
+                );
+            }
+        }
+        "node.pair.list" => {
+            let (pending, paired) = node_registry.list_pairing().await;
+            let _ = tx.send(
+                serde_json::to_string(&ResponseFrame::success(
+                    &req_id,
+                    json!({"pending": pending, "paired": paired}),
+                ))
+                .unwrap(),
+            );
+        }
+        "node.pair.approve" => {
+            let request_id = params
+                .get("requestId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if request_id.is_empty() {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::InvalidRequest, "requestId required"),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                match node_registry.approve_pairing(&request_id).await {
+                    Some(node) => {
+                        let _ = tx.send(
+                            serde_json::to_string(&ResponseFrame::success(
+                                &req_id,
+                                json!({"requestId": request_id, "node": node}),
+                            ))
+                            .unwrap(),
+                        );
+                    }
+                    None => {
+                        let _ = tx.send(
+                            serde_json::to_string(&ResponseFrame::error(
+                                &req_id,
+                                error_shape(ErrorCode::InvalidRequest, "unknown requestId"),
+                            ))
+                            .unwrap(),
+                        );
+                    }
+                }
+            }
+        }
+        "node.pair.reject" => {
+            let request_id = params
+                .get("requestId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if request_id.is_empty() {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::InvalidRequest, "requestId required"),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                match node_registry.reject_pairing(&request_id).await {
+                    Some((rid, nid)) => {
+                        let _ = tx.send(
+                            serde_json::to_string(&ResponseFrame::success(
+                                &req_id,
+                                json!({"requestId": rid, "nodeId": nid}),
+                            ))
+                            .unwrap(),
+                        );
+                    }
+                    None => {
+                        let _ = tx.send(
+                            serde_json::to_string(&ResponseFrame::error(
+                                &req_id,
+                                error_shape(ErrorCode::InvalidRequest, "unknown requestId"),
+                            ))
+                            .unwrap(),
+                        );
+                    }
+                }
+            }
+        }
+        "node.pair.verify" => {
+            let node_id = params
+                .get("nodeId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let token = params
+                .get("token")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if node_id.is_empty() || token.is_empty() {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::InvalidRequest, "nodeId and token required"),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                match node_registry.verify_token(&node_id, &token).await {
+                    Some(node) => {
+                        let _ = tx.send(
+                            serde_json::to_string(&ResponseFrame::success(
+                                &req_id,
+                                json!({"ok": true, "node": node}),
+                            ))
+                            .unwrap(),
+                        );
+                    }
+                    None => {
+                        let _ = tx.send(
+                            serde_json::to_string(&ResponseFrame::success(
+                                &req_id,
+                                json!({"ok": false}),
+                            ))
+                            .unwrap(),
+                        );
+                    }
+                }
+            }
+        }
+        "node.rename" => {
+            let node_id = params
+                .get("nodeId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let display_name = params
+                .get("displayName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if node_id.is_empty() {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::InvalidRequest, "nodeId required"),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                match node_registry.rename_node(&node_id, &display_name).await {
+                    Some(node) => {
+                        let _ = tx.send(
+                            serde_json::to_string(&ResponseFrame::success(
+                                &req_id,
+                                json!({"nodeId": node.node_id, "displayName": node.display_name}),
+                            ))
+                            .unwrap(),
+                        );
+                    }
+                    None => {
+                        let _ = tx.send(
+                            serde_json::to_string(&ResponseFrame::error(
+                                &req_id,
+                                error_shape(
+                                    ErrorCode::InvalidRequest,
+                                    "unknown nodeId or empty displayName",
+                                ),
+                            ))
+                            .unwrap(),
+                        );
+                    }
+                }
+            }
+        }
+        "node.list" => {
+            let connected = node_registry.list_connected().await;
+            let paired = node_registry.list_paired().await;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            let mut node_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+            for n in &connected {
+                node_ids.insert(n.node_id.clone());
+            }
+            for n in &paired {
+                node_ids.insert(n.node_id.clone());
+            }
+            let mut nodes: Vec<serde_json::Value> = node_ids.iter().map(|nid| {
+                let live = connected.iter().find(|n| n.node_id == *nid);
+                let pair = paired.iter().find(|n| n.node_id == *nid);
+                json!({
+                    "nodeId": nid,
+                    "displayName": live.and_then(|n| n.display_name.as_ref()).or(pair.and_then(|n| n.display_name.as_ref())),
+                    "platform": live.and_then(|n| n.platform.as_ref()).or(pair.and_then(|n| n.platform.as_ref())),
+                    "version": live.and_then(|n| n.version.as_ref()).or(pair.and_then(|n| n.version.as_ref())),
+                    "caps": live.map(|n| &n.caps).unwrap_or(&vec![]),
+                    "commands": live.map(|n| &n.commands).unwrap_or(&vec![]),
+                    "paired": pair.is_some(),
+                    "connected": live.is_some(),
+                    "connectedAtMs": live.map(|n| n.connected_at_ms),
+                })
+            }).collect();
+            nodes.sort_by(|a, b| {
+                let ac = a["connected"].as_bool().unwrap_or(false);
+                let bc = b["connected"].as_bool().unwrap_or(false);
+                bc.cmp(&ac).then_with(|| {
+                    let an = a["displayName"]
+                        .as_str()
+                        .or(a["nodeId"].as_str())
+                        .unwrap_or("");
+                    let bn = b["displayName"]
+                        .as_str()
+                        .or(b["nodeId"].as_str())
+                        .unwrap_or("");
+                    an.to_lowercase().cmp(&bn.to_lowercase())
+                })
+            });
+            let _ = tx.send(
+                serde_json::to_string(&ResponseFrame::success(
+                    &req_id,
+                    json!({"ts": now, "nodes": nodes}),
+                ))
+                .unwrap(),
+            );
+        }
+        "node.describe" => {
+            let node_id = params
+                .get("nodeId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if node_id.is_empty() {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::InvalidRequest, "nodeId required"),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                let live = node_registry.get_node(&node_id).await;
+                let pair = node_registry.get_paired(&node_id).await;
+                if live.is_none() && pair.is_none() {
+                    let _ = tx.send(
+                        serde_json::to_string(&ResponseFrame::error(
+                            &req_id,
+                            error_shape(ErrorCode::InvalidRequest, "unknown nodeId"),
+                        ))
+                        .unwrap(),
+                    );
+                } else {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as u64;
+                    let _ = tx.send(serde_json::to_string(&ResponseFrame::success(&req_id, json!({
+                        "ts": now,
+                        "nodeId": node_id,
+                        "displayName": live.as_ref().and_then(|n| n.display_name.as_ref()).or(pair.as_ref().and_then(|n| n.display_name.as_ref())),
+                        "platform": live.as_ref().and_then(|n| n.platform.as_ref()).or(pair.as_ref().and_then(|n| n.platform.as_ref())),
+                        "version": live.as_ref().and_then(|n| n.version.as_ref()),
+                        "caps": live.as_ref().map(|n| &n.caps).unwrap_or(&vec![]),
+                        "commands": live.as_ref().map(|n| &n.commands).unwrap_or(&vec![]),
+                        "paired": pair.is_some(),
+                        "connected": live.is_some(),
+                        "connectedAtMs": live.as_ref().map(|n| n.connected_at_ms),
+                    }))).unwrap());
+                }
+            }
+        }
+        "node.invoke" => {
+            let node_id = params
+                .get("nodeId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let command = params
+                .get("command")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if node_id.is_empty() || command.is_empty() {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::InvalidRequest, "nodeId and command required"),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                let invoke_params = params.get("params").cloned();
+                let timeout_ms = params.get("timeoutMs").and_then(|v| v.as_u64());
+                match node_registry
+                    .invoke(&node_id, &command, invoke_params, timeout_ms)
+                    .await
+                {
+                    Ok(payload) => {
+                        let _ = tx.send(serde_json::to_string(&ResponseFrame::success(&req_id, json!({"ok": true, "nodeId": node_id, "command": command, "payload": payload}))).unwrap());
+                    }
+                    Err(e) => {
+                        let _ = tx.send(
+                            serde_json::to_string(&ResponseFrame::error(
+                                &req_id,
+                                error_shape(ErrorCode::Unavailable, &e),
+                            ))
+                            .unwrap(),
+                        );
+                    }
+                }
+            }
+        }
+        "node.invoke.result" => {
+            // Stub: node.invoke.result is sent by the node to return invoke results
+            let _ = tx.send(
+                serde_json::to_string(&ResponseFrame::success(&req_id, json!({"ok": true})))
+                    .unwrap(),
+            );
+        }
+        "node.event" => {
+            // Stub: node.event is sent by the node to push events
+            let event = params
+                .get("event")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if event.is_empty() {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::InvalidRequest, "event required"),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::success(&req_id, json!({"ok": true})))
+                        .unwrap(),
+                );
+            }
+        }
+
+        // ── 3.2: Wizard subsystem (4 RPC) ──
+        // Matches TS `src/gateway/server-methods/wizard.ts`
+        "wizard.start" => {
+            let mode = params
+                .get("mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("full")
+                .to_string();
+            if let Some(running) = wizard_tracker.find_running().await {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::Unavailable, "wizard already running"),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                let (session_id, result) = wizard_tracker.start(&mode).await;
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::success(
+                        &req_id,
+                        json!({"sessionId": session_id, "done": result.done, "step": result.step, "status": result.status}),
+                    ))
+                    .unwrap(),
+                );
+            }
+        }
+        "wizard.next" => {
+            let session_id = params
+                .get("sessionId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if session_id.is_empty() {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::InvalidRequest, "sessionId required"),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                let answer = params.get("answer").and_then(|v| {
+                    let step_id = v.get("stepId").and_then(|s| s.as_str())?;
+                    let value = v.get("value").cloned().unwrap_or(serde_json::Value::Null);
+                    Some((step_id.to_string(), value))
+                });
+                let answer_ref = answer.as_ref().map(|(s, v)| (s.as_str(), v.clone()));
+                match wizard_tracker.next(session_id, answer_ref).await {
+                    Ok(result) => {
+                        let _ = tx.send(
+                            serde_json::to_string(&ResponseFrame::success(
+                                &req_id,
+                                json!({"done": result.done, "step": result.step, "status": result.status, "error": result.error}),
+                            ))
+                            .unwrap(),
+                        );
+                    }
+                    Err(e) => {
+                        let _ = tx.send(
+                            serde_json::to_string(&ResponseFrame::error(
+                                &req_id,
+                                error_shape(ErrorCode::InvalidRequest, &e),
+                            ))
+                            .unwrap(),
+                        );
+                    }
+                }
+            }
+        }
+        "wizard.cancel" => {
+            let session_id = params
+                .get("sessionId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if session_id.is_empty() {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::InvalidRequest, "sessionId required"),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                match wizard_tracker.cancel(session_id).await {
+                    Ok(result) => {
+                        let _ = tx.send(
+                            serde_json::to_string(&ResponseFrame::success(
+                                &req_id,
+                                json!({"status": result.status, "error": result.error}),
+                            ))
+                            .unwrap(),
+                        );
+                    }
+                    Err(e) => {
+                        let _ = tx.send(
+                            serde_json::to_string(&ResponseFrame::error(
+                                &req_id,
+                                error_shape(ErrorCode::InvalidRequest, &e),
+                            ))
+                            .unwrap(),
+                        );
+                    }
+                }
+            }
+        }
+        "wizard.status" => {
+            let session_id = params
+                .get("sessionId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if session_id.is_empty() {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::InvalidRequest, "sessionId required"),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                match wizard_tracker.status(session_id).await {
+                    Ok(result) => {
+                        let _ = tx.send(
+                            serde_json::to_string(&ResponseFrame::success(
+                                &req_id,
+                                json!({"status": result.status, "error": result.error}),
+                            ))
+                            .unwrap(),
+                        );
+                    }
+                    Err(e) => {
+                        let _ = tx.send(
+                            serde_json::to_string(&ResponseFrame::error(
+                                &req_id,
+                                error_shape(ErrorCode::InvalidRequest, &e),
+                            ))
+                            .unwrap(),
+                        );
+                    }
+                }
+            }
+        }
+
+        // ── 3.1: TTS subsystem (6 RPC) ──
+        // Matches TS `src/gateway/server-methods/tts.ts`
+        "tts.status" => {
+            use crate::auto_reply::tts::*;
+            let cfg = crate::config::loader::load_config().unwrap_or_default();
+            let config = resolve_tts_config(&cfg);
+            let prefs_path = resolve_tts_prefs_path(&config);
+            let provider = get_tts_provider(&config, &prefs_path);
+            let auto_mode = resolve_tts_auto_mode(&config, &prefs_path);
+            let fallback_providers: Vec<String> = resolve_tts_provider_order(&provider)
+                .into_iter()
+                .skip(1)
+                .filter(|p| is_tts_provider_configured(&config, p))
+                .collect();
+            let _ = tx.send(
+                serde_json::to_string(&ResponseFrame::success(
+                    &req_id,
+                    json!({
+                        "enabled": is_tts_enabled(&config, &prefs_path),
+                        "auto": auto_mode,
+                        "provider": provider,
+                        "fallbackProvider": fallback_providers.first(),
+                        "fallbackProviders": fallback_providers,
+                        "prefsPath": prefs_path.to_string_lossy(),
+                        "hasOpenAIKey": resolve_tts_api_key(&config, "openai").is_some(),
+                        "hasElevenLabsKey": resolve_tts_api_key(&config, "elevenlabs").is_some(),
+                        "edgeEnabled": is_tts_provider_configured(&config, "edge"),
+                    }),
+                ))
+                .unwrap(),
+            );
+        }
+        "tts.enable" => {
+            use crate::auto_reply::tts::*;
+            let cfg = crate::config::loader::load_config().unwrap_or_default();
+            let config = resolve_tts_config(&cfg);
+            let prefs_path = resolve_tts_prefs_path(&config);
+            match set_tts_enabled(&prefs_path, true) {
+                Ok(()) => {
+                    let _ = tx.send(
+                        serde_json::to_string(&ResponseFrame::success(
+                            &req_id,
+                            json!({"enabled": true}),
+                        ))
+                        .unwrap(),
+                    );
+                }
+                Err(e) => {
+                    let _ = tx.send(
+                        serde_json::to_string(&ResponseFrame::error(
+                            &req_id,
+                            error_shape(ErrorCode::Unavailable, &e),
+                        ))
+                        .unwrap(),
+                    );
+                }
+            }
+        }
+        "tts.disable" => {
+            use crate::auto_reply::tts::*;
+            let cfg = crate::config::loader::load_config().unwrap_or_default();
+            let config = resolve_tts_config(&cfg);
+            let prefs_path = resolve_tts_prefs_path(&config);
+            match set_tts_enabled(&prefs_path, false) {
+                Ok(()) => {
+                    let _ = tx.send(
+                        serde_json::to_string(&ResponseFrame::success(
+                            &req_id,
+                            json!({"enabled": false}),
+                        ))
+                        .unwrap(),
+                    );
+                }
+                Err(e) => {
+                    let _ = tx.send(
+                        serde_json::to_string(&ResponseFrame::error(
+                            &req_id,
+                            error_shape(ErrorCode::Unavailable, &e),
+                        ))
+                        .unwrap(),
+                    );
+                }
+            }
+        }
+        "tts.convert" => {
+            use crate::auto_reply::tts::*;
+            let text = params
+                .get("text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if text.is_empty() {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::InvalidRequest, "tts.convert requires text"),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                let cfg = crate::config::loader::load_config().unwrap_or_default();
+                let config = resolve_tts_config(&cfg);
+                let prefs_path = resolve_tts_prefs_path(&config);
+                let channel = params
+                    .get("channel")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string());
+                let result = text_to_speech(&text, &config, &prefs_path, channel.as_deref()).await;
+                if result.success {
+                    let _ = tx.send(
+                        serde_json::to_string(&ResponseFrame::success(
+                            &req_id,
+                            json!({
+                                "audioPath": result.audio_path,
+                                "provider": result.provider,
+                                "outputFormat": result.output_format,
+                                "voiceCompatible": result.voice_compatible,
+                            }),
+                        ))
+                        .unwrap(),
+                    );
+                } else {
+                    let _ = tx.send(
+                        serde_json::to_string(&ResponseFrame::error(
+                            &req_id,
+                            error_shape(
+                                ErrorCode::Unavailable,
+                                result.error.as_deref().unwrap_or("TTS conversion failed"),
+                            ),
+                        ))
+                        .unwrap(),
+                    );
+                }
+            }
+        }
+        "tts.setProvider" => {
+            use crate::auto_reply::tts::*;
+            let provider = params
+                .get("provider")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if !is_valid_tts_provider(&provider) {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(
+                            ErrorCode::InvalidRequest,
+                            "Invalid provider. Use openai, elevenlabs, or edge.",
+                        ),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                let cfg = crate::config::loader::load_config().unwrap_or_default();
+                let config = resolve_tts_config(&cfg);
+                let prefs_path = resolve_tts_prefs_path(&config);
+                match set_tts_provider(&prefs_path, &provider) {
+                    Ok(()) => {
+                        let _ = tx.send(
+                            serde_json::to_string(&ResponseFrame::success(
+                                &req_id,
+                                json!({"provider": provider}),
+                            ))
+                            .unwrap(),
+                        );
+                    }
+                    Err(e) => {
+                        let _ = tx.send(
+                            serde_json::to_string(&ResponseFrame::error(
+                                &req_id,
+                                error_shape(ErrorCode::Unavailable, &e),
+                            ))
+                            .unwrap(),
+                        );
+                    }
+                }
+            }
+        }
+        "tts.providers" => {
+            use crate::auto_reply::tts::*;
+            let cfg = crate::config::loader::load_config().unwrap_or_default();
+            let config = resolve_tts_config(&cfg);
+            let prefs_path = resolve_tts_prefs_path(&config);
+            let _ = tx.send(
+                serde_json::to_string(&ResponseFrame::success(
+                    &req_id,
+                    json!({
+                        "providers": [
+                            {
+                                "id": "openai",
+                                "name": "OpenAI",
+                                "configured": resolve_tts_api_key(&config, "openai").is_some(),
+                                "models": OPENAI_TTS_MODELS,
+                                "voices": OPENAI_TTS_VOICES,
+                            },
+                            {
+                                "id": "elevenlabs",
+                                "name": "ElevenLabs",
+                                "configured": resolve_tts_api_key(&config, "elevenlabs").is_some(),
+                                "models": ["eleven_multilingual_v2", "eleven_turbo_v2_5", "eleven_monolingual_v1"],
+                            },
+                            {
+                                "id": "edge",
+                                "name": "Edge TTS",
+                                "configured": is_tts_provider_configured(&config, "edge"),
+                                "models": [],
+                            },
+                        ],
+                        "active": get_tts_provider(&config, &prefs_path),
+                    }),
+                ))
+                .unwrap(),
+            );
+        }
+
+        // ── 3.8: Plugin fallback dispatch ──
+        // Matches TS `opts.extraHandlers?.[req.method]` in `handleGatewayRequest`
+        _ => {
+            if let Some(handler) = plugin_registry.get_handler(method).await {
+                let result = handler(params.clone()).await;
+                if result.ok {
+                    let payload = result.payload.unwrap_or(json!(null));
+                    let _ = tx.send(
+                        serde_json::to_string(&ResponseFrame::success(&req_id, payload)).unwrap(),
+                    );
+                } else {
+                    let err = result
+                        .error
+                        .unwrap_or(json!({"code": -1, "message": "plugin error"}));
+                    let _ = tx.send(
+                        serde_json::to_string(
+                            &json!({"type": "res", "id": req_id, "ok": false, "error": err}),
+                        )
+                        .unwrap(),
+                    );
+                }
+            } else {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(
+                            ErrorCode::InvalidRequest,
+                            &format!("unknown method: {method}"),
+                        ),
+                    ))
+                    .unwrap(),
+                );
+            }
         }
     }
 }

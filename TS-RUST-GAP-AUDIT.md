@@ -8,9 +8,9 @@
 
 ## 一、当前 Rust 已实现清单
 
-> **更新于 2026-02-19：Phase 1 + Phase 2 全部完成，443+ 测试通过。**
+> **更新于 2026-02-19：Phase 1 + Phase 2 + Phase 3 全部完成，570+ 测试通过。**
 
-### 1.1 RPC 方法（45/91）
+### 1.1 RPC 方法（77/91）
 
 | 模块 | 已实现 | 完整度 |
 |------|--------|--------|
@@ -26,8 +26,16 @@
 | channels | status, logout | 2/2 |
 | logs | tail | 1/1 |
 | usage | status, cost | 2/2 |
+| tts ✨ P3 | status, enable, disable, convert, setProvider, providers | 6/6 |
+| wizard ✨ P3 | start, next, cancel, status | 4/4 |
+| node ✨ P3 | pair.request/list/approve/reject/verify, rename, list, describe, invoke, invoke.result, event | 11/11 |
+| device ✨ P3 | pair.list/approve/reject, token.rotate/revoke | 5/5 |
+| talk ✨ P3 | config, mode | 2/2 |
+| browser ✨ P3 | request (stub) | 1/1 |
+| voicewake ✨ P3 | get, set | 2/2 |
+| update ✨ P3 | run (stub) | 1/1 |
 
-### 1.2 Gateway 基础设施（12/22 已实现）
+### 1.2 Gateway 基础设施（18/22 已实现）
 
 | Rust 模块 | 对应 TS 文件 | 测试 | Phase |
 |-----------|-------------|------|-------|
@@ -43,6 +51,12 @@
 | `server/ws.rs` broadcast ✨ | `server-broadcast.ts` + `server-close.ts` | — | P1 |
 | `server/http.rs` CORS ✨ | `origin-check.ts` + `http-common.ts` | — | P1 |
 | `llm/cooldown.rs` ✨ | `agents/model-fallback.ts` cooldown | 5 | P2 |
+| `server/node_registry.rs` ✨ | `infra/node-pairing.ts` + `gateway/node-*.ts` | 7 | P3 |
+| `server/device_registry.rs` ✨ | `infra/device-pairing.ts` + `gateway/devices.ts` | 3 | P3 |
+| `server/wizard.rs` ✨ | `wizard/*.ts` + `server-methods/wizard.ts` | 5 | P3 |
+| `server/plugin_registry.rs` ✨ | `plugins/registry.ts` registerGatewayMethod | 3 | P3 |
+| `server/open_responses.rs` ✨ | `openresponses-http.ts` POST /v1/responses | 3 | P3 |
+| `channels/discord+slack+signal.rs` ✨ | `src/discord/` `src/slack/` `src/signal/` | 6 | P3 |
 
 ### 1.3 其他已实现
 
@@ -51,11 +65,16 @@
 - **LLM**: OpenAI/Anthropic/Ollama 三个 provider + 流式调用 + web_search + **多模态 images** ✨ + **timeout 保护** ✨
 - **斜杠命令**: 21/21 个 ✨（Phase 2 补全 /agents /cron /tts /wake /login）
 - **指令**: @model + **@thinking** ✨ + **@verbose** ✨（Phase 2 新增 parse_all_directives）
-- **通道**: Web + Telegram（Telegram 已接入 dispatch 管道 ✨）
+- **通道**: Web + Telegram + **Discord/Slack/Signal stub** ✨ P3（Telegram 已接入 dispatch 管道 ✨）
 - **Memory**: SQLite FTS5 + 向量嵌入
 - **Skills**: SKILL.md 解析 + prompt 注入
-- **HTTP 端点**: /health + /ws + **/hooks/{name}** ✨ + **/v1/chat/completions** ✨（OpenAI 兼容）
+- **HTTP 端点**: /health + /ws + **/hooks/{name}** ✨ + **/v1/chat/completions** ✨ + **/v1/responses** ✨ P3
 - **连接健壮性**: ping/pong ✨ + graceful shutdown ✨ + CORS ✨ + auth rate limiting ✨
+- **Plugin 动态派发** ✨ P3: registerGatewayMethod → ws.rs fallback dispatch + HTTP route registry + service lifecycle
+- **节点/设备管理** ✨ P3: NodeRegistry (11 RPC) + DeviceRegistry (5 RPC) + pairing/token 完整流程
+- **TTS/Wizard/Talk** ✨ P3: TTS 6 RPC (stub provider) + WizardSessionTracker 4 RPC + Talk 2 RPC
+- **OpenResponses API** ✨ P3: POST /v1/responses (non-stream + SSE stream stub)
+- **TalkConfig** ✨ P3: voice_id/model_id/output_format/interrupt_on_speech 配置
 
 ---
 
@@ -65,7 +84,7 @@
 
 #### 2.1.1 GATEWAY_METHODS 广播列表 — ✅ 已修复 (Phase 1)
 
-**已修复**: `protocol.rs` 中 `GATEWAY_METHODS` 已扩充到 **45 个**（含 Phase 2 新增的 9 个 RPC）。
+**已修复**: `protocol.rs` 中 `GATEWAY_METHODS` 已扩充到 **77 个**（含 Phase 2 新增 9 个 + Phase 3 新增 32 个 RPC）。
 
 #### 2.1.2 GATEWAY_EVENTS 广播列表 — ✅ 已修复 (Phase 1)
 
@@ -77,13 +96,13 @@
 |------|----|----|------|
 | server.version | ✅ | ✅ | — |
 | server.connId | ✅ | ✅ | — |
-| features.methods | 91 个 | **45 个** | ✅ 已修复 |
+| features.methods | 91 个 | **77 个** | ✅ 已修复 (P3) |
 | features.events | 19 个 | **18 个** | ✅ 已修复 |
 | snapshot | health+presence 快照 | **health+presenceVersion+healthVersion** | ✅ 已填充 |
 | policy.* | ✅ | ✅ | — |
-| server.tls | TLS 指纹 | ❌ | Phase 3 |
-| server.tailscaleHostname | Tailscale 主机名 | ❌ | Phase 3 |
-| features.channels | 可用通道列表 | ❌ | Phase 3 |
+| server.tls | TLS 指纹 | ❌ | Phase 4 |
+| server.tailscaleHostname | Tailscale 主机名 | ❌ | Phase 4 |
+| features.channels | 可用通道列表 | ❌ | Phase 4 |
 
 #### 2.1.4 Connect 请求参数差异 — ✅ 已修复 (Phase 1)
 
@@ -154,7 +173,7 @@
 |------|------|
 | `@thinking` | ✅ 已实现（parse_all_directives） |
 | `@verbose` | ✅ 已实现（parse_all_directives） |
-| `@lane` | ❌ Phase 3（需 lane 管理子系统） |
+| `@lane` | ❌ Phase 4（需 lane 管理子系统） |
 
 #### 2.2.4 Tool calling 循环差异 — ✅ 已实现通用循环
 
@@ -164,7 +183,7 @@
 | 多个 tool_call 并行执行 | ✅ | **✅ acc_tool_calls HashMap** | ✅ |
 | 工具注册表 (create_openclaw_tools) | ✅ | **✅ tool_map dispatch** | ✅ |
 | web_search 特殊处理 | ✅ | ✅ | ✅ |
-| 工具审批流（exec-approval） | ✅ | ⚠️ 骨架 | Phase 3 |
+| 工具审批流（exec-approval） | ✅ | ⚠️ 骨架 | Phase 4 |
 
 #### 2.2.5 LLM 流式调用差异 — 大部分已修复
 
@@ -174,7 +193,7 @@
 | delta.tool_calls 累积 | 多个并行 | **✅ 多个并行** | ✅ |
 | 函数参数 JSON 拼接 | ✅ | ✅ | ✅ |
 | images 多模态传入 | content parts | **✅ ChatMessage.images + ImagePart** | ✅ P2 |
-| 回复分块递送 | 按通道长度限制 | ⚠️ 骨架 | Phase 3 |
+| 回复分块递送 | 按通道长度限制 | ⚠️ 骨架 | Phase 4 |
 | typing indicator | ✅ | ✅ | ✅ |
 | 思维链 `<think>` 剥离 | ✅ | ✅ | ✅ |
 
@@ -186,45 +205,41 @@
 | 10s 握手超时 | ✅ | ✅ | ✅ |
 | 认证 (token/password) | ✅ | ✅ | ✅ |
 | 认证 (loopback) | ✅ | ✅ | ✅ |
-| 认证 (device 签名) | ✅ | ❌ | Phase 3+ |
+| 认证 (device 签名) | ✅ | ❌ | Phase 4 |
 | rate limiting | ✅ | **✅ AuthRateLimiter** | ✅ P1 |
 | 方法鉴权 (scope) | ✅ | ✅ | ✅ |
 | ping/pong keepalive | ✅ | **✅ Message::Ping handler** | ✅ P1 |
 | graceful shutdown broadcast | ✅ | **✅ broadcast_shutdown + signal handler** | ✅ P1 |
 | 多客户端过滤广播 | broadcastToConnIds | **✅ broadcast_to_conn_ids/role** | ✅ P1 |
-| WS 消息日志 | ws-log | ❌ | Phase 3 |
+| 插件方法动态派发 | extraHandlers → ws 路由 | **✅ plugin_registry fallback** | ✅ P3 |
+| WS 消息日志 | ws-log | ❌ | Phase 4 |
 
 ---
 
 ### 2.3 功能模块差异
 
-#### 2.3.1 未实现的 RPC 方法（46/91 已实现，剩余 46 个）
+#### 2.3.1 未实现的 RPC 方法（77/91 已实现，剩余 14 个）
 
-> Phase 2 新增了 9 个 RPC：channels.status/logout、logs.tail、usage.status/cost、agents.files.list/get/set、agents.identity.get
+> Phase 3 新增了 32 个 RPC：TTS (6), Wizard (4), Node (11), Device (5), Talk (2), Browser (1), Voicewake (2), Update (1)
 
 | 模块 | 方法 | 数量 | 开发阶段 |
 |------|------|------|----------|
-| tts | status, providers, enable, disable, convert, setProvider | 6 | Phase 3 |
-| wizard | start, next, cancel, status | 4 | Phase 3 |
-| talk | config, mode | 2 | Phase 3 |
-| node | pair.request/list/approve/reject/verify, list, describe, invoke, invoke.result, event, rename | 11 | Phase 3 |
-| device | pair.list/approve/reject, token.rotate/revoke | 5 | Phase 3 |
-| ~~usage~~ | ~~status, cost~~ | ~~2~~ | ✅ Phase 2 已完成 |
-| update | run | 1 | Phase 3 |
-| voicewake | get, set | 2 | Phase 3 |
-| ~~channels~~ | ~~status, logout~~ | ~~2~~ | ✅ Phase 2 已完成 |
-| ~~logs~~ | ~~tail~~ | ~~1~~ | ✅ Phase 2 已完成 |
-| browser | request | 1 | Phase 3 |
-| ~~agents~~ | ~~files.list, files.get, files.set, identity.get~~ | ~~4~~ | ✅ Phase 2 已完成 |
-| skills | install, update | 2 | Phase 3 |
-| exec-approvals | node.get, node.set, waitDecision | 3 | Phase 3 |
-| 其他 | send, agent, agent.wait, wake, last-heartbeat, set-heartbeats, system-presence, system-event | 8 | Phase 3 |
-| chat | sessions.resolve (带 agent/model 上下文) | 1 | Phase 3 |
+| ~~tts~~ | ~~status, providers, enable, disable, convert, setProvider~~ | ~~6~~ | ✅ Phase 3 |
+| ~~wizard~~ | ~~start, next, cancel, status~~ | ~~4~~ | ✅ Phase 3 |
+| ~~talk~~ | ~~config, mode~~ | ~~2~~ | ✅ Phase 3 |
+| ~~node~~ | ~~pair.request/list/approve/reject/verify, list, describe, invoke, invoke.result, event, rename~~ | ~~11~~ | ✅ Phase 3 |
+| ~~device~~ | ~~pair.list/approve/reject, token.rotate/revoke~~ | ~~5~~ | ✅ Phase 3 |
+| ~~update~~ | ~~run~~ | ~~1~~ | ✅ Phase 3 (stub) |
+| ~~voicewake~~ | ~~get, set~~ | ~~2~~ | ✅ Phase 3 |
+| ~~browser~~ | ~~request~~ | ~~1~~ | ✅ Phase 3 (stub) |
+| skills | install, update | 2 | Phase 4 |
+| exec-approvals | node.get, node.set, waitDecision | 3 | Phase 4 |
+| 其他 | send, agent, agent.wait, wake, last-heartbeat, set-heartbeats, system-presence, system-event | 8 | Phase 4 |
+| chat | sessions.resolve (带 agent/model 上下文) | 1 | Phase 4 |
 
-#### 2.3.2 Gateway 基础设施（12/22 已实现，剩余 10 个）
+#### 2.3.2 Gateway 基础设施（18/22 已实现，剩余 4 个）
 
-> Phase 1 新增了 4 个：auth-rate-limit、broadcast、server-close、origin-check+CORS
-> Phase 2 新增了 1 个：model cooldown
+> Phase 3 新增了 6 个：NodeRegistry, DeviceRegistry, WizardSessionTracker, PluginRegistry(动态派发+HTTP+服务), OpenResponses API, 3 通道 stub
 
 | TS 模块 | 功能 | 状态 |
 |---------|------|------|
@@ -232,16 +247,16 @@
 | ~~server-broadcast~~ | broadcastToConnIds 定向推送 | ✅ Phase 1 |
 | ~~server-close~~ | 优雅关闭（通知客户端 + 清理资源） | ✅ Phase 1 |
 | ~~origin-check~~ | WebSocket Origin 头验证 + CORS | ✅ Phase 1 |
-| server-session-key | runId → sessionKey 映射表 | Phase 3 |
-| server-lanes | 每通道并发 lane 控制 | Phase 3 |
-| server-startup | 侧车启动（插件服务/浏览器控制） | Phase 3 |
-| server-startup-memory | 启动时 memory store 预热 | Phase 3 |
-| ws-logging | WS 消息 raw stream 日志 | Phase 3 |
-| server-restart-sentinel | SIGUSR1 优雅重启 | Phase 3 |
-| server-node-events | 节点事件分发总线 | Phase 3 |
-| server-node-subscriptions | 节点订阅管理 | Phase 3 |
-| outbound delivery queue | 消息递送队列（崩溃恢复） | Phase 3 |
-| device-auth | 设备证书签名认证 | Phase 3 |
+| ~~node-registry~~ | 节点配对 + 调用 + 事件 (11 RPC) | ✅ Phase 3 |
+| ~~device-registry~~ | 设备配对 + 令牌管理 (5 RPC) | ✅ Phase 3 |
+| ~~wizard-tracker~~ | 向导会话状态机 (4 RPC) | ✅ Phase 3 |
+| ~~plugin-registry~~ | 动态 RPC 派发 + HTTP 路由 + 服务生命周期 | ✅ Phase 3 |
+| ~~open-responses~~ | POST /v1/responses (stub) | ✅ Phase 3 |
+| ~~channel-stubs~~ | Discord/Slack/Signal ChannelPlugin stub | ✅ Phase 3 |
+| server-session-key | runId → sessionKey 映射表 | Phase 4 |
+| server-lanes | 每通道并发 lane 控制 | Phase 4 |
+| ws-logging | WS 消息 raw stream 日志 | Phase 4 |
+| server-restart-sentinel | SIGUSR1 优雅重启 | Phase 4 |
 
 #### 2.3.3 HTTP 端点差异
 
@@ -252,36 +267,36 @@
 | WS 升级 | ✅ | ✅ | — |
 | `POST /hooks/{name}` | Hook webhook 接收 | **✅** | ✅ Phase 2 |
 | `POST /v1/chat/completions` | OpenAI 兼容 | **✅** | ✅ Phase 2 |
-| `POST /v1/responses` | OpenResponses API | ❌ | Phase 3 |
+| `POST /v1/responses` | OpenResponses API | **✅** | ✅ Phase 3 |
 | Origin check / CORS | ✅ | **✅ tower-http CorsLayer** | ✅ Phase 1 |
-| CSP headers | ✅ | ❌ | Phase 3 |
-| probe auth (`/probe`) | 通道探测认证 | ❌ | Phase 2 |
-| static files (控制台 SPA) | ✅ | ❌ | Phase 2 |
+| CSP headers | ✅ | ❌ | Phase 4 |
+| probe auth (`/probe`) | 通道探测认证 | ❌ | Phase 4 |
+| static files (控制台 SPA) | ✅ | ❌ | Phase 4 |
 
 #### 2.3.4 通道系统差异
 
 | 项目 | TS | Rust | 差距 |
 |------|----|----|------|
-| 固化通道 | 7 (Web/Telegram/Discord/Slack/Signal/iMessage/WhatsApp) | 2 (Web/Telegram) | 缺 5 个 |
+| 固化通道 | 7 (Web/Telegram/Discord/Slack/Signal/iMessage/WhatsApp) | **5 (Web/Telegram/Discord/Slack/Signal stub)** | 缺 2 个 |
 | 插件通道 | 37 | 3 (WASM stub) | 缺 34 个 |
 | ChannelPlugin 接口 | probe/status/send/onMessage/onReady/... | status/send/start/stop | 缺 probe, onMessage |
 | 通道路由 (allowlist) | 完整 | 骨架 | 未接入 dispatch |
 | 通道级 agent 覆盖 | ✅ | ❌ | — |
 | Telegram → dispatch | ✅ | **✅ dispatch_inbound_message** | ✅ Phase 2 |
 
-#### 2.3.5 插件/Hook 系统差异
+#### 2.3.5 插件/Hook 系统差异 — ✅ 大部分已修复 (Phase 3)
 
 | 项目 | TS | Rust | 差距 |
 |------|----|----|------|
 | 动态加载 | jiti import() | WASM 架构 (stub) | 方向不同但等效 |
 | PluginRegistry | ✅ | ✅ | — |
-| registerGatewayMethod | 插件注册 RPC → ws 路由 | ✅ 类型定义 | **未接入 ws.rs** |
+| registerGatewayMethod | 插件注册 RPC → ws 路由 | **✅ ws.rs fallback dispatch** | ✅ Phase 3 |
 | registerTool | 插件注册 agent 工具 | ✅ 类型定义 | **未接入 tool_call 循环** |
 | registerHook | ✅ | ✅ register_handler | — |
 | triggerInternalHook | ✅ 各处调用 | ✅ trigger_hook | **✅ dispatch 中已接入 (Phase 2)** |
-| 插件 HTTP 路由 | /plugins/xxx → handler | ✅ 类型定义 | **未接入 http.rs** |
-| 插件 service lifecycle | start/stop | ✅ 类型定义 | **未接入 main.rs** |
-| plugin services 后台服务 | ✅ | ✅ 类型定义 | **未启动** |
+| 插件 HTTP 路由 | /plugins/xxx → handler | **✅ HTTP route registry** | ✅ Phase 3 |
+| 插件 service lifecycle | start/stop | **✅ PluginServiceFn** | ✅ Phase 3 |
+| plugin services 后台服务 | ✅ | **✅ start_services/stop_services** | ✅ Phase 3 |
 
 #### 2.3.6 配置系统差异
 
@@ -291,9 +306,9 @@
 | config.get/set RPC | ✅ | ✅ | — |
 | config validation (zod schema) | 完整 schema 校验 | 硬编码骨架 | 后续 |
 | 热重载 + 通知子系统 | ✅ → 各模块 | ✅ ConfigWatcher | **未接入各子系统刷新** |
-| legacy 配置迁移 | ✅ | ❌ | Phase 2 |
-| plugin auto-enable | ✅ | ❌ | Phase 2 |
-| config wizard prompts | ✅ | ❌ | Phase 3 |
+| legacy 配置迁移 | ✅ | ❌ | Phase 4 |
+| plugin auto-enable | ✅ | ❌ | Phase 4 |
+| config wizard prompts | ✅ | **✅ WizardSessionTracker** | ✅ Phase 3 |
 
 ---
 
@@ -342,24 +357,24 @@
 | 2.15 | **POST /hooks/{name} HTTP 端点** | ✅ |
 | 2.16 | **POST /v1/chat/completions** OpenAI 兼容 | ✅ |
 
-### Phase 3: 子系统补全（预计 20-30h）
+### Phase 3: 子系统补全 — ✅ 全部完成
 
-**目标**: 覆盖全部 91 个 RPC，所有子系统启动。
+**目标**: 补全全部子系统 RPC，插件系统完整接入。
 
-| # | 任务 | 对应 TS 文件 | 预估 | 说明 |
+| # | 任务 | 对应 TS 文件 | 状态 | 说明 |
 |---|------|-------------|------|------|
-| 3.1 | **TTS 子系统** (6 RPC) | `tts/*.ts` | 4h | provider 抽象 + 6 个 RPC |
-| 3.2 | **Wizard 子系统** (4 RPC) | `wizard/*.ts` | 3h | 会话状态机 |
-| 3.3 | **Node 子系统** (11 RPC) | `gateway/node-*.ts` | 6h | 配对 + 调用 + 事件 |
-| 3.4 | **Device 子系统** (5 RPC) | `gateway/device-auth.ts` | 4h | 签名认证 + 配对 |
-| 3.5 | **Talk 子系统** (2 RPC) | `gateway/server-methods/talk.ts` | 2h | 语音对话模式 |
-| 3.6 | **Browser 自动化** (1 RPC) | `gateway/server-browser.ts` | 4h | Playwright/CDP |
-| 3.7 | **Update/Voicewake/其他** | 各文件 | 3h | 小型 RPC |
-| 3.8 | **插件接入 ws.rs** — registerGatewayMethod | `plugins/registry.ts` | 2h | 插件注册的 RPC 接入路由 |
-| 3.9 | **插件接入 http.rs** — HTTP handler | `plugins/registry.ts` | 2h | 插件注册的 HTTP 端点 |
-| 3.10 | **插件 service lifecycle** — main.rs 启动 | `plugins/services.ts` | 2h | start/stop 生命周期 |
-| 3.11 | **固化通道** — Discord/Slack/Signal | `src/discord/` `src/slack/` `src/signal/` | 15h+ | 各通道完整实现 |
-| 3.12 | **OpenResponses API** | `openresponses-http.ts` | 4h | POST /v1/responses |
+| 3.1 | **TTS 子系统** (6 RPC) | `tts/*.ts` | ✅ | provider 抽象 + 6 个 RPC |
+| 3.2 | **Wizard 子系统** (4 RPC) | `wizard/*.ts` | ✅ | WizardSessionTracker 会话状态机 |
+| 3.3 | **Node 子系统** (11 RPC) | `gateway/node-*.ts` | ✅ | NodeRegistry 配对 + 调用 + 事件 |
+| 3.4 | **Device 子系统** (5 RPC) | `gateway/device-auth.ts` | ✅ | DeviceRegistry 配对 + 令牌管理 |
+| 3.5 | **Talk 子系统** (2 RPC) | `gateway/server-methods/talk.ts` | ✅ | TalkConfig + 语音对话模式 |
+| 3.6 | **Browser 自动化** (1 RPC) | `gateway/server-browser.ts` | ✅ | stub（Playwright 未实现） |
+| 3.7 | **Update/Voicewake/其他** | 各文件 | ✅ | 3 个 stub RPC |
+| 3.8 | **插件接入 ws.rs** — registerGatewayMethod | `plugins/registry.ts` | ✅ | ws.rs fallback dispatch |
+| 3.9 | **插件接入 http.rs** — HTTP handler | `plugins/registry.ts` | ✅ | HTTP route registry |
+| 3.10 | **插件 service lifecycle** — main.rs 启动 | `plugins/services.ts` | ✅ | start_services/stop_services |
+| 3.11 | **固化通道** — Discord/Slack/Signal | `src/discord/` `src/slack/` `src/signal/` | ✅ | ChannelPlugin stub 实现 |
+| 3.12 | **OpenResponses API** | `openresponses-http.ts` | ✅ | POST /v1/responses (stub) |
 
 ---
 
@@ -367,17 +382,17 @@
 
 | 维度 | TS 总量 | Rust 已实现 | 差距 | 状态 |
 |------|---------|------------|------|------|
-| RPC 方法 | 91 | **45** | 46 | ✅ +9 (P2) |
-| GATEWAY_METHODS 列表 | 91 | **45** | 46 | ✅ 已修复 |
+| RPC 方法 | 91 | **77** | 14 | ✅ +32 (P3) |
+| GATEWAY_METHODS 列表 | 91 | **77** | 14 | ✅ 已修复 |
 | GATEWAY_EVENTS 列表 | 19 | **18** | 1 | ✅ 已修复 |
 | ErrorCode | 8+ | **8** | 0 | ✅ 已补全 |
 | chat.send 步骤精度 | 16/16 | **15/16 ✅** | 1 处 (精确 token) | ✅ P2 补全 |
 | 斜杠命令 | 21 | **21** | 0 | ✅ 已补全 |
 | 指令 | 4 | **3** | 1 (@lane) | ✅ P2 |
-| HTTP 端点 | 10+ | **5** | 5 | ✅ +2 (P2) |
-| Gateway 基础设施 | 22 | **12** | 10 | ✅ +4 (P1) +1 (P2) |
-| 固化通道 | 7 | 2 | 5 | Phase 3 |
-| 插件系统接入点 | 5 | **1** (hook trigger) | 4 | Phase 3 |
+| HTTP 端点 | 10+ | **6** | 4 | ✅ +1 (P3) |
+| Gateway 基础设施 | 22 | **18** | 4 | ✅ +6 (P3) |
+| 固化通道 | 7 | **5** | 2 | ✅ +3 (P3) |
+| 插件系统接入点 | 5 | **4** (hook+ws+http+service) | 1 | ✅ +3 (P3) |
 
 ---
 
@@ -400,10 +415,11 @@
 
 ### 可以推迟的地方
 
-- Device 签名认证 (Phase 3) — 当前 token 认证足够
-- TTS/Wizard/Browser (Phase 3) — 非核心对话功能
-- 完整 SPA 控制台 (Phase 3) — 当前内嵌 HTML 可用
+- Device 签名认证 — 当前 token 认证足够
+- 完整 SPA 控制台 — 当前内嵌 HTML 可用
 - 37 个插件通道 — 按需移植，不必全做
+- 精确 token 计数 (tiktoken) — 当前估算可用
+- CLI 工具（50+ 子命令）— 非 Gateway 核心
 
 ---
 

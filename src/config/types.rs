@@ -170,15 +170,82 @@ pub struct SessionConfig {
     pub typing_interval_seconds: Option<f64>,
 }
 
-/// TTS config section matching TS `TtsConfig`.
+/// TTS config section matching TS `TtsConfig` in `src/config/types.tts.ts`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TtsProviderConfig {
+    /// Auto-TTS mode: "off" | "always" | "inbound" | "tagged"
+    pub auto: Option<String>,
+    /// Legacy: enable auto-TTS when `auto` is not set.
     pub enabled: Option<bool>,
+    /// Apply TTS to final replies only or to all replies: "final" | "all"
+    pub mode: Option<String>,
+    /// Primary TTS provider: "openai" | "elevenlabs" | "edge"
     pub provider: Option<String>,
+    /// Optional model override for TTS auto-summary.
+    pub summary_model: Option<String>,
+    /// ElevenLabs configuration.
+    pub elevenlabs: Option<TtsElevenLabsConfig>,
+    /// OpenAI configuration.
+    pub openai: Option<TtsOpenAiConfig>,
+    /// Microsoft Edge configuration.
+    pub edge: Option<TtsEdgeConfig>,
+    /// Optional path for local TTS user preferences JSON.
+    pub prefs_path: Option<String>,
+    /// Hard cap for text sent to TTS (chars).
+    pub max_text_length: Option<usize>,
+    /// API request timeout (ms).
+    pub timeout_ms: Option<u64>,
+    // Legacy flat fields (kept for backward compat)
     pub voice: Option<String>,
     pub model: Option<String>,
     pub api_key: Option<String>,
+}
+
+/// ElevenLabs TTS configuration. Matches TS `TtsConfig.elevenlabs`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsElevenLabsConfig {
+    pub api_key: Option<String>,
+    pub base_url: Option<String>,
+    pub voice_id: Option<String>,
+    pub model_id: Option<String>,
+    pub seed: Option<u32>,
+    pub language_code: Option<String>,
+}
+
+/// OpenAI TTS configuration. Matches TS `TtsConfig.openai`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsOpenAiConfig {
+    pub api_key: Option<String>,
+    pub model: Option<String>,
+    pub voice: Option<String>,
+}
+
+/// Edge TTS configuration. Matches TS `TtsConfig.edge`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsEdgeConfig {
+    pub enabled: Option<bool>,
+    pub voice: Option<String>,
+    pub lang: Option<String>,
+    pub output_format: Option<String>,
+    pub pitch: Option<String>,
+    pub rate: Option<String>,
+    pub volume: Option<String>,
+    pub timeout_ms: Option<u64>,
+}
+
+/// Talk (voice mode) config. Matches TS `config.talk`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TalkConfig {
+    pub voice_id: Option<String>,
+    pub model_id: Option<String>,
+    pub output_format: Option<String>,
+    pub api_key: Option<String>,
+    pub interrupt_on_speech: Option<bool>,
 }
 
 /// Top-level OpenClaw config matching TypeScript `OpenClawConfig` in `src/config/types.openclaw.ts`.
@@ -190,6 +257,7 @@ pub struct OpenClawConfig {
     pub tools: Option<ToolsConfig>,
     pub session: Option<SessionConfig>,
     pub tts: Option<TtsProviderConfig>,
+    pub talk: Option<TalkConfig>,
 }
 
 impl OpenClawConfig {

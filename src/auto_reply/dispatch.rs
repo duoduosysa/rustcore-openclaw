@@ -746,9 +746,10 @@ pub async fn dispatch_inbound_message(
 
     // ── Step 15b: TTS check (maybeApplyTtsToPayload) ──
     let tts_config = resolve_tts_config(&cfg);
-    let _tts_audio = maybe_apply_tts(&cleaned, &tts_config, &ctx.surface);
-    // If TTS returned audio URL, it would be attached to the final reply payload.
-    // Currently TTS is disabled by default; provider implementations will enable it.
+    let tts_prefs_path = crate::auto_reply::tts::resolve_tts_prefs_path(&tts_config);
+    let _should_tts = maybe_apply_tts(&cleaned, &tts_config, &tts_prefs_path, &ctx.surface);
+    // If _should_tts is true, caller can invoke text_to_speech() async.
+    // Currently TTS is off by default; provider implementations will enable it.
 
     // ── Step 15c: Chunked delivery via ReplyDispatcher ──
     let (mut dispatcher, _dispatcher_rx) = ReplyDispatcher::new();

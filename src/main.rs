@@ -1,17 +1,9 @@
-mod agent;
-mod auto_reply;
-mod channels;
-mod config;
-mod cron;
-mod error;
-mod hooks;
-mod llm;
-mod logging;
-mod memory;
-mod plugins;
-mod server;
-mod telegram;
-mod version;
+use openclaw_gateway::config;
+use openclaw_gateway::hooks;
+use openclaw_gateway::logging;
+use openclaw_gateway::plugins;
+use openclaw_gateway::server;
+use openclaw_gateway::version;
 
 use config::loader::load_config;
 use logging::create_subsystem_logger;
