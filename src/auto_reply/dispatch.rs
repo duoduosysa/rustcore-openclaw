@@ -117,7 +117,7 @@ pub async fn dispatch_inbound_message(
 
     // ── Step 1b: Send policy check ──
     let cfg = load_config().unwrap_or_default();
-    let send_policy = resolve_send_policy(&session_key, &dispatch.chat_store);
+    let send_policy = resolve_send_policy(&cfg, &session_key, None, None, None);
     if send_policy == SendPolicy::Deny {
         return DispatchResult {
             run_id,
@@ -131,7 +131,7 @@ pub async fn dispatch_inbound_message(
     }
 
     // ── Step 1c: Timeout resolution ──
-    let timeout_ms = resolve_agent_timeout_ms(&cfg, None);
+    let timeout_ms = resolve_agent_timeout_ms(&cfg, None, None, None);
     log.debug(&format!("agent timeout: {timeout_ms}ms"));
 
     // ── Step 1d: Attachment parsing ──

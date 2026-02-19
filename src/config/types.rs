@@ -80,8 +80,13 @@ pub struct AgentsConfig {
 
 /// Agent defaults config — MVP subset matching `AgentDefaultsConfig`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AgentDefaultsConfig {
     pub model: Option<AgentModelConfig>,
+    /// Agent timeout in seconds. Matches TS `agents.defaults.timeoutSeconds`.
+    pub timeout_seconds: Option<u64>,
+    /// Typing indicator interval in seconds.
+    pub typing_interval_seconds: Option<f64>,
 }
 
 /// LLM provider credentials config.
@@ -120,6 +125,59 @@ pub struct ToolsConfig {
     pub web_search: Option<WebSearchConfig>,
 }
 
+/// Send policy action. Matches TS `SessionSendPolicyAction`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SendPolicyAction {
+    Allow,
+    Deny,
+}
+
+/// Send policy match criteria. Matches TS `SessionSendPolicyMatch`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendPolicyMatch {
+    pub channel: Option<String>,
+    pub chat_type: Option<String>,
+    pub key_prefix: Option<String>,
+    pub raw_key_prefix: Option<String>,
+}
+
+/// Send policy rule. Matches TS `SessionSendPolicyRule`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendPolicyRule {
+    pub action: SendPolicyAction,
+    #[serde(rename = "match")]
+    pub match_criteria: Option<SendPolicyMatch>,
+}
+
+/// Send policy config. Matches TS `SessionSendPolicyConfig`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SendPolicyConfig {
+    pub default: Option<String>,
+    pub rules: Option<Vec<SendPolicyRule>>,
+}
+
+/// Session config matching TS `SessionConfig` in `src/config/types.session.ts`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionConfig {
+    pub send_policy: Option<SendPolicyConfig>,
+    pub main_key: Option<String>,
+    pub typing_interval_seconds: Option<f64>,
+}
+
+/// TTS config section matching TS `TtsConfig`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsProviderConfig {
+    pub enabled: Option<bool>,
+    pub provider: Option<String>,
+    pub voice: Option<String>,
+    pub model: Option<String>,
+    pub api_key: Option<String>,
+}
+
 /// Top-level OpenClaw config matching TypeScript `OpenClawConfig` in `src/config/types.openclaw.ts`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OpenClawConfig {
@@ -127,6 +185,8 @@ pub struct OpenClawConfig {
     pub agents: Option<AgentsConfig>,
     pub llm: Option<LlmConfig>,
     pub tools: Option<ToolsConfig>,
+    pub session: Option<SessionConfig>,
+    pub tts: Option<TtsProviderConfig>,
 }
 
 impl OpenClawConfig {
