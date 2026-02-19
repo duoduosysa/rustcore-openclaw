@@ -26,7 +26,12 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 async-trait = "0.1"
 unicode-normalization = "0.1"
 tower = "0.5"
-tower-http = { version = "0.6", features = ["cors"] }
+tower-http = { version = "0.6", features = ["cors", "set-header", "fs"] }
+tiktoken-rs = "0.6"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+sha2 = "0.10"
+rand = "0.8"
+wasmtime = "27"
 
 [dev-dependencies]
 assert_cmd = "2.1.2"

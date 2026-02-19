@@ -74,6 +74,31 @@ pub struct PluginService {
     pub stop: Option<PluginServiceFn>,
 }
 
+/// A plugin-registered tool handler.
+/// Matches TS `registerTool` callback in `src/plugins/registry.ts`.
+pub type PluginToolHandler = Arc<
+    dyn Fn(serde_json::Value) -> Pin<Box<dyn Future<Output = PluginToolResult> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// Result from a plugin tool execution.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginToolResult {
+    pub ok: bool,
+    pub output: Option<String>,
+    pub error: Option<String>,
+}
+
+/// A registered tool definition.
+#[derive(Clone)]
+pub struct RegisteredTool {
+    pub name: String,
+    pub description: String,
+    pub plugin_id: String,
+    pub handler: PluginToolHandler,
+}
+
 /// Plugin registry — stores plugin records and dynamic gateway method handlers.
 /// Matches TS `PluginRegistry` in `src/plugins/registry.ts`.
 #[derive(Clone, Default)]
@@ -84,6 +109,7 @@ pub struct PluginRegistry {
     core_methods: Arc<RwLock<std::collections::HashSet<String>>>,
     http_routes: Arc<RwLock<Vec<PluginHttpRoute>>>,
     services: Arc<RwLock<Vec<PluginService>>>,
+    tools: Arc<RwLock<HashMap<String, RegisteredTool>>>,
 }
 
 impl PluginRegistry {
@@ -230,6 +256,58 @@ impl PluginRegistry {
             .iter()
             .map(|s| s.id.clone())
             .collect()
+    }
+
+    // ── Tool registration (4.7.1) ──
+
+    /// Register a plugin tool for use in the tool_call loop.
+    /// Matches TS `registerTool` in `src/plugins/registry.ts`.
+    pub async fn register_tool(
+        &self,
+        plugin_id: &str,
+        name: &str,
+        description: &str,
+        handler: PluginToolHandler,
+    ) -> Result<(), String> {
+        let trimmed = name.trim().to_string();
+        if trimmed.is_empty() {
+            return Err("empty tool name".into());
+        }
+        let mut tools = self.tools.write().await;
+        if tools.contains_key(&trimmed) {
+            return Err(format!("tool already registered: {trimmed}"));
+        }
+        tools.insert(
+            trimmed.clone(),
+            RegisteredTool {
+                name: trimmed,
+                description: description.to_string(),
+                plugin_id: plugin_id.to_string(),
+                handler,
+            },
+        );
+        Ok(())
+    }
+
+    /// Get a registered tool by name.
+    pub async fn get_tool(&self, name: &str) -> Option<RegisteredTool> {
+        self.tools.read().await.get(name).cloned()
+    }
+
+    /// List all registered tool names.
+    pub async fn list_tools(&self) -> Vec<String> {
+        self.tools.read().await.keys().cloned().collect()
+    }
+
+    /// Execute a registered tool by name with given params.
+    /// Returns None if tool not found.
+    pub async fn execute_tool(
+        &self,
+        name: &str,
+        params: serde_json::Value,
+    ) -> Option<PluginToolResult> {
+        let tool = self.tools.read().await.get(name).cloned()?;
+        Some((tool.handler)(params).await)
     }
 }
 

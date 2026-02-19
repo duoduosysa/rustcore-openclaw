@@ -151,6 +151,20 @@ pub const GATEWAY_METHODS: &[&str] = &[
     "voicewake.get",
     "voicewake.set",
     "update.run",
+    "send",
+    "agent",
+    "agent.wait",
+    "wake",
+    "last-heartbeat",
+    "set-heartbeats",
+    "system-presence",
+    "system-event",
+    "skills.install",
+    "skills.update",
+    "exec.approval.waitDecision",
+    "exec.approvals.node.get",
+    "exec.approvals.node.set",
+    "sessions.resolve",
 ];
 
 /// Gateway events list.
@@ -268,7 +282,16 @@ mod tests {
         assert!(GATEWAY_METHODS.contains(&"voicewake.get"));
         assert!(GATEWAY_METHODS.contains(&"voicewake.set"));
         assert!(GATEWAY_METHODS.contains(&"update.run"));
-        assert_eq!(GATEWAY_METHODS.len(), 77);
+        assert!(GATEWAY_METHODS.contains(&"send"));
+        assert!(GATEWAY_METHODS.contains(&"agent"));
+        assert!(GATEWAY_METHODS.contains(&"agent.wait"));
+        assert!(GATEWAY_METHODS.contains(&"wake"));
+        assert!(GATEWAY_METHODS.contains(&"last-heartbeat"));
+        assert!(GATEWAY_METHODS.contains(&"system-presence"));
+        assert!(GATEWAY_METHODS.contains(&"skills.install"));
+        assert!(GATEWAY_METHODS.contains(&"exec.approval.waitDecision"));
+        assert!(GATEWAY_METHODS.contains(&"sessions.resolve"));
+        assert_eq!(GATEWAY_METHODS.len(), 91);
     }
 
     #[test]

@@ -16,6 +16,7 @@ pub enum DirectiveKind {
     Agent,
     Thinking,
     Verbose,
+    Lane,
 }
 
 /// Inline directive flags extracted from user input.
@@ -25,6 +26,7 @@ pub struct DirectiveFlags {
     pub model_override: Option<String>,
     pub thinking: Option<bool>,
     pub verbose: Option<bool>,
+    pub lane: Option<String>,
     pub effective_message: String,
 }
 
@@ -51,6 +53,15 @@ pub fn parse_all_directives(text: &str) -> DirectiveFlags {
         flags.effective_message = remaining;
     }
 
+    // Parse @lane:<name> directive
+    if let Some(rest) = strip_flag_directive(&flags.effective_message, "lane") {
+        let (lane_name, remaining) = parse_string_directive(&rest);
+        if !lane_name.is_empty() {
+            flags.lane = Some(lane_name);
+            flags.effective_message = remaining;
+        }
+    }
+
     // Parse @model: directive (must be last, consumes remainder)
     let (model, cleaned) = apply_directive(&flags.effective_message);
     if model.is_some() {
@@ -69,6 +80,16 @@ fn strip_flag_directive(text: &str, name: &str) -> Option<String> {
         Some(trimmed[prefix.len()..].to_string())
     } else {
         None
+    }
+}
+
+/// Parse a string value (first word) from the start of text.
+/// Returns (value, remaining_text).
+fn parse_string_directive(text: &str) -> (String, String) {
+    let trimmed = text.trim();
+    match trimmed.split_once(char::is_whitespace) {
+        Some((val, rest)) => (val.to_string(), rest.trim().to_string()),
+        None => (trimmed.to_string(), String::new()),
     }
 }
 

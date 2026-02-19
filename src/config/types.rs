@@ -342,6 +342,20 @@ impl OpenClawConfig {
         vec![]
     }
 
+    /// Resolve channel agent overrides from config.
+    /// Matches TS routing/agent-override.ts.
+    pub fn channel_agent_overrides(&self) -> Vec<crate::channels::plugin::ChannelAgentOverride> {
+        // In the TS version these come from config.routing.agentOverrides
+        // For now we return an empty list; config parsing can be extended later.
+        vec![]
+    }
+
+    /// Resolve channel allowlist from config.
+    /// Matches TS routing/allowlist.ts.
+    pub fn channel_allowlist(&self) -> Vec<crate::channels::plugin::AllowlistEntry> {
+        vec![]
+    }
+
     /// Resolve the primary model ref string (e.g. "ollama/qwen3-coder:32b").
     pub fn primary_model(&self) -> Option<String> {
         let agents = self.agents.as_ref()?;

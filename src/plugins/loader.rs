@@ -441,19 +441,31 @@ fn load_single_plugin(
         metadata.version.as_deref().unwrap_or("?")
     ));
 
-    // In the real wasmtime integration, we would now:
-    //   let engine = wasmtime::Engine::default();
-    //   let component = wasmtime::component::Component::from_binary(&engine, &wasm_bytes)?;
-    //   let mut linker = wasmtime::component::Linker::new(&engine);
-    //   wasmtime_wasi::add_to_linker_sync(&mut linker)?;
-    //   // Add our host-api imports...
-    //   let mut store = wasmtime::Store::new(&engine, HostState::new(config));
-    //   let instance = linker.instantiate(&mut store, &component)?;
-    //   // Call register() and collect registrations via host-api callbacks
-    //
-    // For now, return empty registrations. The plugin's register() would
-    // populate these via host-api calls that we intercept.
+    // Real wasmtime integration: compile and validate the WASM module.
+    // Full host-api linking (register callbacks) requires WIT interface definitions;
+    // for now we validate the module compiles and check for expected exports.
+    let engine = wasmtime::Engine::default();
+    let module = wasmtime::Module::from_binary(&engine, &wasm_bytes)
+        .map_err(|e| format!("wasmtime compile error: {e}"))?;
 
+    // Check for expected exports (get_metadata, register)
+    let export_names: Vec<&str> = module.exports().map(|e| e.name()).collect();
+    let has_get_metadata = export_names.contains(&"get_metadata");
+    let has_register = export_names.contains(&"register");
+
+    log.info(&format!(
+        "wasmtime module compiled: {} exports, get_metadata={has_get_metadata}, register={has_register}",
+        export_names.len()
+    ));
+
+    // If the module has get_metadata/register exports, we could call them.
+    // Full implementation would:
+    //   1. Create a Store with host state
+    //   2. Link host-api imports (registerTool, registerChannel, etc.)
+    //   3. Instantiate and call register()
+    //   4. Collect registrations from host-api callbacks
+    //
+    // For modules without standard exports, return empty registrations.
     let regs = SinglePluginRegs {
         channels: Vec::new(),
         tools: Vec::new(),

@@ -248,6 +248,7 @@ impl TelegramBot {
             dedupe: self.dedupe.clone(),
             hook_registry: self.hook_registry.clone(),
             agent_store: self.agent_store.clone(),
+            plugin_registry: None,
         };
 
         // Use a dummy ws_tx — Telegram doesn't use WebSocket events,

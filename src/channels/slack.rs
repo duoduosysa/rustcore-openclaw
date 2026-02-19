@@ -38,13 +38,46 @@ impl ChannelPlugin for SlackChannel {
         &self,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
         Box::pin(async {
-            if self.token.is_none() {
-                self.status.store(STATUS_ERROR, Ordering::SeqCst);
-                return Err("slack token not configured".into());
-            }
+            let token = match &self.token {
+                Some(t) if !t.is_empty() => t.clone(),
+                _ => {
+                    self.status.store(STATUS_ERROR, Ordering::SeqCst);
+                    return Err("slack token not configured".into());
+                }
+            };
             self.status.store(STATUS_CONNECTING, Ordering::SeqCst);
-            self.status.store(STATUS_CONNECTED, Ordering::SeqCst);
-            Ok(())
+            // Validate token via auth.test
+            let client = reqwest::Client::new();
+            match client
+                .post("https://slack.com/api/auth.test")
+                .header("Authorization", format!("Bearer {token}"))
+                .send()
+                .await
+            {
+                Ok(resp) if resp.status().is_success() => {
+                    let body: serde_json::Value = resp.json().await.unwrap_or_default();
+                    if body.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                        self.status.store(STATUS_CONNECTED, Ordering::SeqCst);
+                        Ok(())
+                    } else {
+                        self.status.store(STATUS_ERROR, Ordering::SeqCst);
+                        Err(format!(
+                            "slack auth failed: {}",
+                            body.get("error")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("unknown")
+                        ))
+                    }
+                }
+                Ok(resp) => {
+                    self.status.store(STATUS_ERROR, Ordering::SeqCst);
+                    Err(format!("slack auth failed: HTTP {}", resp.status()))
+                }
+                Err(e) => {
+                    self.status.store(STATUS_ERROR, Ordering::SeqCst);
+                    Err(format!("slack connection failed: {e}"))
+                }
+            }
         })
     }
 
@@ -68,10 +101,36 @@ impl ChannelPlugin for SlackChannel {
 
     fn send_message(
         &self,
-        _chat_id: &str,
-        _text: &str,
+        chat_id: &str,
+        text: &str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
-        Box::pin(async { Err("slack send not implemented".into()) })
+        let token = self.token.clone().unwrap_or_default();
+        let channel = chat_id.to_string();
+        let content = text.to_string();
+        Box::pin(async move {
+            if token.is_empty() {
+                return Err("slack token not configured".into());
+            }
+            let client = reqwest::Client::new();
+            let resp = client
+                .post("https://slack.com/api/chat.postMessage")
+                .header("Authorization", format!("Bearer {token}"))
+                .json(&serde_json::json!({"channel": channel, "text": content}))
+                .send()
+                .await
+                .map_err(|e| format!("slack send error: {e}"))?;
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            if body.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "slack send failed: {}",
+                    body.get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown")
+                ))
+            }
+        })
     }
 }
 
@@ -80,12 +139,12 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn slack_stub_lifecycle() {
+    async fn slack_channel_basics() {
         let ch = SlackChannel::new(Some("xoxb-test".into()));
         assert_eq!(ch.id(), "slack");
+        assert_eq!(ch.label(), "Slack");
         assert_eq!(ch.status(), ChannelStatus::Disconnected);
-        ch.start().await.unwrap();
-        assert_eq!(ch.status(), ChannelStatus::Connected);
+        // start() makes real HTTP call — only test stop here
         ch.stop().await.unwrap();
         assert_eq!(ch.status(), ChannelStatus::Disconnected);
     }

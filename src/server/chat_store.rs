@@ -229,11 +229,17 @@ impl ChatSessionStore {
         count
     }
 
-    /// Approximate token count for a message (chars / 4 heuristic).
-    /// Matches the simple estimation used by many LLM clients.
+    /// Precise token count using tiktoken cl100k_base encoding.
+    /// Matches TypeScript `agents/token-estimation.ts` (tiktoken).
     pub fn estimate_tokens(text: &str) -> usize {
-        // ~4 chars per token for English, ~2 for CJK — use 3 as a middle ground
-        (text.len() + 2) / 3
+        use tiktoken_rs::cl100k_base;
+        match cl100k_base() {
+            Ok(bpe) => bpe.encode_with_special_tokens(text).len(),
+            Err(_) => {
+                // Fallback: ~4 chars per token for English, ~2 for CJK
+                (text.len() + 2) / 3
+            }
+        }
     }
 
     /// Estimate total tokens for a session.
@@ -620,13 +626,18 @@ mod tests {
 
     #[test]
     fn token_estimation() {
-        // "hello" = 5 chars → (5+2)/3 = 2 tokens
-        assert_eq!(ChatSessionStore::estimate_tokens("hello"), 2);
-        // Empty string → 0 tokens (rounded)
+        // With tiktoken cl100k_base: "hello" = 1 token
+        let hello_tokens = ChatSessionStore::estimate_tokens("hello");
+        assert!(
+            hello_tokens >= 1 && hello_tokens <= 2,
+            "hello={hello_tokens}"
+        );
+        // Empty string → 0 tokens
         assert_eq!(ChatSessionStore::estimate_tokens(""), 0);
-        // 300 chars → ~100 tokens
+        // Long string should produce reasonable token count
         let long = "a".repeat(300);
-        assert_eq!(ChatSessionStore::estimate_tokens(&long), 100);
+        let long_tokens = ChatSessionStore::estimate_tokens(&long);
+        assert!(long_tokens > 0 && long_tokens < 300, "long={long_tokens}");
     }
 
     #[tokio::test]

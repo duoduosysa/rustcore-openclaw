@@ -66,6 +66,7 @@ pub struct DispatchContext {
     pub dedupe: DedupeCache,
     pub hook_registry: HookRegistry,
     pub agent_store: crate::server::agent_store::AgentStore,
+    pub plugin_registry: Option<crate::server::plugin_registry::PluginRegistry>,
 }
 
 /// Dispatch an inbound chat message through the full pipeline.
@@ -117,6 +118,22 @@ pub async fn dispatch_inbound_message(
 
     // ── Step 1b: Send policy check ──
     let cfg = load_config().unwrap_or_default();
+    // 4.6.7: Check channel allowlist before processing
+    let allowlist = cfg.channel_allowlist();
+    if !allowlist.is_empty()
+        && !crate::channels::plugin::resolve_allowlist(&allowlist, &ctx.surface, &session_key)
+    {
+        return DispatchResult {
+            run_id,
+            session_key,
+            response_text: String::new(),
+            aborted: false,
+            slash_command_handled: false,
+            deduplicated: false,
+            error: Some("blocked by channel allowlist".to_string()),
+        };
+    }
+
     let send_policy = resolve_send_policy(&cfg, &session_key, None, None, None);
     if send_policy == SendPolicy::Deny {
         return DispatchResult {
@@ -206,7 +223,15 @@ pub async fn dispatch_inbound_message(
         .chat_store
         .get_session_meta(&session_key, "agent_id")
         .await;
-    let channel_agent: Option<String> = None; // TODO: resolve from channel config when available
+    // 4.6.8: Resolve per-channel agent override from config
+    let channel_agent: Option<String> = {
+        let overrides = cfg.channel_agent_overrides();
+        crate::channels::plugin::resolve_agent_override(
+            &overrides,
+            &ctx.surface,
+            Some(&session_key),
+        )
+    };
     let agent_id =
         resolve_agent_id_for_session(&cfg, session_agent.as_deref(), channel_agent.as_deref());
     ctx.agent_id = agent_id.clone();
@@ -525,7 +550,7 @@ pub async fn dispatch_inbound_message(
     // ── Step 14: LLM streaming call (with tool calling re-loop) ──
     // Architecture matches TypeScript pi-agent-core:
     //   Stream → accumulate tool_calls from delta.tool_calls → execute → inject → re-call LLM
-    let max_tool_rounds = 5;
+    let max_tool_rounds = 30; // Matches TS GLOBAL_CIRCUIT_BREAKER_THRESHOLD in tool-loop-detection.ts
     let mut full_response = String::new();
     let mut seq: u64 = 0;
     let mut aborted = false;
@@ -699,6 +724,16 @@ pub async fn dispatch_inbound_message(
             } else if let Some(tool) = tool_map.get(call_name.as_str()) {
                 let result = tool.execute(args_json.clone(), &tool_exec_ctx).await;
                 result.content
+            } else if let Some(ref pr) = dispatch.plugin_registry {
+                // 4.7.1: Fallback to plugin-registered tools
+                match pr.execute_tool(call_name, args_json.clone()).await {
+                    Some(result) => result.output.unwrap_or_else(|| {
+                        result
+                            .error
+                            .unwrap_or_else(|| "plugin tool returned no output".to_string())
+                    }),
+                    None => format!("Unknown tool: {call_name}"),
+                }
             } else {
                 format!("Unknown tool: {call_name}")
             };
@@ -877,6 +912,7 @@ mod tests {
             dedupe: DedupeCache::default(),
             hook_registry: HookRegistry::from_config(None),
             agent_store: crate::server::agent_store::AgentStore::default(),
+            plugin_registry: None,
         };
     }
 }

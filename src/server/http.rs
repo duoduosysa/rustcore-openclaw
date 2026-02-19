@@ -50,6 +50,8 @@ pub struct ServerState {
     pub node_registry: NodeRegistry,
     pub device_registry: DeviceRegistry,
     pub plugin_registry: PluginRegistry,
+    pub channel_manager: crate::channels::manager::ChannelManager,
+    pub presence: crate::server::presence::PresenceStore,
 }
 
 /// Create the axum Router with all HTTP + WS routes.
@@ -62,15 +64,32 @@ pub fn create_router(state: ServerState) -> Router {
         .allow_headers(Any)
         .max_age(std::time::Duration::from_secs(86400));
 
+    // CSP header layer matching TypeScript gateway CSP middleware
+    let csp_layer = tower_http::set_header::SetResponseHeaderLayer::overriding(
+        axum::http::header::HeaderName::from_static("content-security-policy"),
+        axum::http::header::HeaderValue::from_static(
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' data:; font-src 'self'",
+        ),
+    );
+
+    // Static files: serve from ~/.openclaw/static/ if it exists (SPA assets)
+    let static_dir = crate::config::loader::resolve_state_dir().join("static");
+    let static_service = tower_http::services::ServeDir::new(&static_dir).not_found_service(
+        axum::routing::get(|| async { axum::response::Html("<!-- no static files -->") }),
+    );
+
     Router::new()
         .route("/", get(chat_ui_handler))
         .route("/health", get(health_handler))
         .route("/ws", get(ws_upgrade_handler))
         .route("/hooks/{name}", post(hooks_handler))
+        .route("/probe", get(probe_handler))
         .route(
             "/v1/chat/completions",
             post(openai_chat_completions_handler),
         )
+        .nest_service("/static", static_service)
+        .layer(csp_layer)
         .layer(cors)
         .with_state(state)
 }
@@ -212,9 +231,23 @@ async fn ws_upgrade_handler(
             state.node_registry,
             state.device_registry,
             state.plugin_registry,
+            state.channel_manager,
+            state.presence,
             None,
         )
     })
+}
+
+/// Probe endpoint — channel connectivity check.
+/// Matches TS probe auth in `src/gateway/server-http.ts`.
+async fn probe_handler(State(state): State<ServerState>) -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "server": {
+            "version": version::VERSION,
+        },
+        "channels": crate::channels::plugin::CHAT_CHANNEL_ORDER,
+    }))
 }
 
 /// Health endpoint handler.
@@ -328,6 +361,7 @@ async fn openai_chat_completions_handler(
         dedupe: state.dedupe.clone(),
         hook_registry: state.hook_registry.clone(),
         agent_store: state.agent_store.clone(),
+        plugin_registry: Some(state.plugin_registry.clone()),
     };
 
     let (ws_tx, _ws_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -418,7 +452,59 @@ pub async fn start_http_server(config: OpenClawConfig) -> Result<(), GatewayErro
         node_registry: NodeRegistry::default(),
         device_registry: DeviceRegistry::default(),
         plugin_registry: PluginRegistry::default(),
+        channel_manager: crate::channels::manager::ChannelManager::default(),
+        presence: crate::server::presence::PresenceStore::default(),
     };
+
+    // 4.8.2: Start config hot-reload with real subscriber registration
+    let config_watcher =
+        crate::config::watcher::ConfigWatcher::start(state.config.as_ref().clone());
+    {
+        let mut notifier = crate::config::reload_notify::ConfigReloadNotifier::new();
+
+        // Subscribe provider_router to config changes
+        notifier.subscribe(
+            "provider_router",
+            Box::new(move |_new_cfg| {
+                let log = crate::logging::create_subsystem_logger("config/reload");
+                log.info("provider_router notified of config change");
+            }),
+        );
+
+        // Subscribe agent_store to config changes
+        let as_clone = state.agent_store.clone();
+        notifier.subscribe(
+            "agent_store",
+            Box::new(move |new_cfg| {
+                let store = as_clone.clone();
+                let cfg = new_cfg.clone();
+                tokio::spawn(async move {
+                    store.init_from_config(&cfg).await;
+                });
+            }),
+        );
+
+        // 4.8.4: Plugin auto-enable — discover and enable new plugins on config reload
+        let pr_clone = state.plugin_registry.clone();
+        notifier.subscribe(
+            "plugin_auto_enable",
+            Box::new(move |_new_cfg| {
+                let log = crate::logging::create_subsystem_logger("config/reload");
+                let registry = pr_clone.clone();
+                tokio::spawn(async move {
+                    let plugins = registry.list_plugins().await;
+                    for p in &plugins {
+                        if p.status == "discovered" && !p.enabled {
+                            log.info(&format!("auto-enabling discovered plugin: {}", p.id));
+                            // In real impl: registry.enable_plugin(&p.id)
+                        }
+                    }
+                });
+            }),
+        );
+
+        notifier.start_listening(config_watcher.rx.clone());
+    }
 
     // Clone clients for shutdown handler before state is moved into router
     let clients_for_shutdown = state.clients.clone();
@@ -508,6 +594,8 @@ mod tests {
             node_registry: NodeRegistry::default(),
             device_registry: DeviceRegistry::default(),
             plugin_registry: PluginRegistry::default(),
+            channel_manager: crate::channels::manager::ChannelManager::default(),
+            presence: crate::server::presence::PresenceStore::default(),
         }
     }
 

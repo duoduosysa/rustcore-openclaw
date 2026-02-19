@@ -124,6 +124,8 @@ pub async fn handle_ws_connection(
     node_registry: crate::server::node_registry::NodeRegistry,
     device_registry: crate::server::device_registry::DeviceRegistry,
     plugin_registry: crate::server::plugin_registry::PluginRegistry,
+    channel_manager: crate::channels::manager::ChannelManager,
+    presence: crate::server::presence::PresenceStore,
     client_ip: Option<String>,
 ) {
     let conn_id = Uuid::new_v4().to_string();
@@ -202,7 +204,7 @@ pub async fn handle_ws_connection(
                             }
                         } else {
                             // Authenticated: route request to method handlers
-                            handle_authenticated_message(text_str, &conn_id, &tx, &client_connect, &chat_store, &abort_registry, &agent_store, &cron_store, &exec_approvals, &provider_router, &dedupe, &hook_registry, &wizard_tracker, &node_registry, &device_registry, &plugin_registry).await;
+                            handle_authenticated_message(text_str, &conn_id, &tx, &client_connect, &chat_store, &abort_registry, &agent_store, &cron_store, &exec_approvals, &provider_router, &dedupe, &hook_registry, &wizard_tracker, &node_registry, &device_registry, &plugin_registry, &channel_manager, &presence).await;
                         }
                     }
                     Some(Ok(Message::Ping(data))) => {
@@ -374,10 +376,13 @@ fn handle_connect_request(
         "server": {
             "version": version::VERSION,
             "connId": conn_id,
+            "tls": null,
+            "tailscaleHostname": null,
         },
         "features": {
             "methods": GATEWAY_METHODS,
             "events": GATEWAY_EVENTS,
+            "channels": crate::channels::plugin::CHAT_CHANNEL_ORDER,
         },
         "snapshot": {
             "health": { "ok": true },
@@ -438,6 +443,8 @@ async fn handle_authenticated_message(
     node_registry: &crate::server::node_registry::NodeRegistry,
     device_registry: &crate::server::device_registry::DeviceRegistry,
     plugin_registry: &crate::server::plugin_registry::PluginRegistry,
+    channel_manager: &crate::channels::manager::ChannelManager,
+    presence: &crate::server::presence::PresenceStore,
 ) {
     let parsed: serde_json::Value = match serde_json::from_str(text) {
         Ok(v) => v,
@@ -530,6 +537,7 @@ async fn handle_authenticated_message(
                 dedupe: dedupe.clone(),
                 hook_registry: hook_registry.clone(),
                 agent_store: agent_store.clone(),
+                plugin_registry: Some(plugin_registry.clone()),
             };
 
             // Dispatch through the full pipeline in background
@@ -2695,6 +2703,479 @@ async fn handle_authenticated_message(
             );
         }
 
+        // ── 4.1: Remaining 14 RPC methods (Phase 4) ──
+        // Matches TS `src/gateway/server-methods/send.ts`
+        "send" => {
+            let to = params
+                .get("to")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let message = params
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let idem = params
+                .get("idempotencyKey")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if to.is_empty() {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(
+                            ErrorCode::InvalidRequest,
+                            "invalid send params: to required",
+                        ),
+                    ))
+                    .unwrap(),
+                );
+            } else if message.is_empty() {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(
+                            ErrorCode::InvalidRequest,
+                            "invalid send params: text or media is required",
+                        ),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                let channel_raw = params
+                    .get("channel")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("telegram");
+                let channel = crate::channels::plugin::normalize_channel_id(channel_raw)
+                    .unwrap_or_else(|| channel_raw.to_string());
+
+                // Deliver via channel_manager.send_message (routes to ChannelPlugin)
+                let channel_mgr = channel_manager.clone();
+                let tx_send = tx.clone();
+                let req_id_send = req_id.clone();
+                let to_send = to.clone();
+                let msg_send = message.clone();
+                let idem_send = idem.clone();
+                let ch = channel.clone();
+                tokio::spawn(async move {
+                    match channel_mgr.send_message(&ch, &to_send, &msg_send).await {
+                        Ok(()) => {
+                            let _ = tx_send.send(
+                                serde_json::to_string(&ResponseFrame::success(
+                                    &req_id_send,
+                                    json!({ "runId": idem_send, "channel": ch, "ok": true }),
+                                ))
+                                .unwrap(),
+                            );
+                        }
+                        Err(e) => {
+                            let _ = tx_send.send(
+                                serde_json::to_string(&ResponseFrame::error(
+                                    &req_id_send,
+                                    error_shape(
+                                        ErrorCode::Unavailable,
+                                        &format!("send failed: {e}"),
+                                    ),
+                                ))
+                                .unwrap(),
+                            );
+                        }
+                    }
+                });
+            }
+        }
+        // Matches TS `src/gateway/server-methods/agent.ts`
+        "agent" => {
+            let message = params
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let session_key = params
+                .get("sessionKey")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string());
+            if message.is_empty() {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::InvalidRequest, "message required"),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                let run_id = uuid::Uuid::new_v4().to_string();
+                let now = chrono_ts();
+                let sk = session_key.unwrap_or_else(|| "webchat".to_string());
+                let dispatch_ctx = crate::auto_reply::dispatch::DispatchContext {
+                    chat_store: chat_store.clone(),
+                    abort_registry: abort_registry.clone(),
+                    provider_router: provider_router.clone(),
+                    exec_approvals: exec_approvals.clone(),
+                    dedupe: dedupe.clone(),
+                    hook_registry: hook_registry.clone(),
+                    agent_store: agent_store.clone(),
+                    plugin_registry: Some(plugin_registry.clone()),
+                };
+                let mut ctx = crate::auto_reply::context::MsgContext {
+                    body: message.clone(),
+                    raw_body: message.clone(),
+                    body_for_agent: message.clone(),
+                    body_for_commands: message.clone(),
+                    session_key: sk.clone(),
+                    surface: "webchat".to_string(),
+                    message_sid: run_id.clone(),
+                    command_authorized: true,
+                    ..Default::default()
+                };
+                let tx_clone = tx.clone();
+                let req_id_clone = req_id.clone();
+                let run_id_clone = run_id.clone();
+                let sk_clone = sk.clone();
+                let cancel = tokio_util::sync::CancellationToken::new();
+                tokio::spawn(async move {
+                    let sk = sk_clone;
+                    let _result = crate::auto_reply::dispatch::dispatch_inbound_message(
+                        &mut ctx,
+                        &dispatch_ctx,
+                        &tx_clone,
+                        cancel,
+                    )
+                    .await;
+                    let _ = tx_clone.send(
+                        serde_json::to_string(&ResponseFrame::success(
+                            &req_id_clone,
+                            json!({
+                                "runId": ctx.message_sid, "sessionKey": sk, "status": "completed",
+                            }),
+                        ))
+                        .unwrap(),
+                    );
+                });
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::success(
+                        &req_id,
+                        json!({
+                            "runId": run_id, "sessionKey": sk, "status": "started", "ts": now,
+                        }),
+                    ))
+                    .unwrap(),
+                );
+            }
+        }
+        "agent.wait" => {
+            let run_id = params
+                .get("runId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if run_id.is_empty() {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::InvalidRequest, "runId required"),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                // Stub: agent job tracking not yet implemented
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::success(
+                        &req_id,
+                        json!({"runId": run_id, "status": "timeout"}),
+                    ))
+                    .unwrap(),
+                );
+            }
+        }
+        // Matches TS `src/gateway/server-methods/system.ts`
+        "wake" => {
+            let _ = tx.send(
+                serde_json::to_string(&ResponseFrame::success(&req_id, json!({"ok": true})))
+                    .unwrap(),
+            );
+        }
+        "last-heartbeat" => {
+            let now = chrono_ts();
+            let _ = tx.send(
+                serde_json::to_string(&ResponseFrame::success(
+                    &req_id,
+                    json!({"ts": now, "uptimeMs": now}),
+                ))
+                .unwrap(),
+            );
+        }
+        "set-heartbeats" => {
+            let enabled = params.get("enabled").and_then(|v| v.as_bool());
+            match enabled {
+                Some(e) => {
+                    let _ = tx.send(
+                        serde_json::to_string(&ResponseFrame::success(
+                            &req_id,
+                            json!({"ok": true, "enabled": e}),
+                        ))
+                        .unwrap(),
+                    );
+                }
+                None => {
+                    let _ = tx.send(
+                        serde_json::to_string(&ResponseFrame::error(
+                            &req_id,
+                            error_shape(
+                                ErrorCode::InvalidRequest,
+                                "invalid set-heartbeats params: enabled (boolean) required",
+                            ),
+                        ))
+                        .unwrap(),
+                    );
+                }
+            }
+        }
+        "system-presence" => {
+            let entries = presence.list().await;
+            let list: Vec<serde_json::Value> = entries
+                .iter()
+                .map(|e| {
+                    json!({
+                        "connId": e.conn_id,
+                        "clientId": e.client_id,
+                        "displayName": e.display_name,
+                        "status": e.status,
+                        "lastSeenMs": e.last_seen_ms,
+                    })
+                })
+                .collect();
+            let _ = tx.send(
+                serde_json::to_string(&ResponseFrame::success(
+                    &req_id,
+                    json!({"clients": list, "count": list.len()}),
+                ))
+                .unwrap(),
+            );
+        }
+        "system-event" => {
+            let text = params
+                .get("text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if text.is_empty() {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::InvalidRequest, "text required"),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                // Emit system event on this connection (full broadcast via ClientRegistry in gateway)
+                let event =
+                    EventFrame::new("system-event", json!({"text": text, "ts": chrono_ts()}));
+                let _ = tx.send(serde_json::to_string(&event).unwrap());
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::success(&req_id, json!({"ok": true})))
+                        .unwrap(),
+                );
+            }
+        }
+        // Matches TS `src/gateway/server-methods/skills.ts`
+        "skills.install" => {
+            let name = params
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if name.is_empty() {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::InvalidRequest, "name required"),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                // Stub: skill installation not yet implemented
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(
+                            ErrorCode::Unavailable,
+                            "skill installation not implemented in rust gateway",
+                        ),
+                    ))
+                    .unwrap(),
+                );
+            }
+        }
+        "skills.update" => {
+            let name = params
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if name.is_empty() {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::InvalidRequest, "name required"),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(
+                            ErrorCode::Unavailable,
+                            "skill update not implemented in rust gateway",
+                        ),
+                    ))
+                    .unwrap(),
+                );
+            }
+        }
+        // Matches TS `src/gateway/server-methods/exec-approvals.ts`
+        "exec.approval.waitDecision" => {
+            let approval_id = params
+                .get("approvalId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if approval_id.is_empty() {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::InvalidRequest, "approvalId required"),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                // Real async wait for decision with timeout
+                let store = exec_approvals.clone();
+                let tx_wait = tx.clone();
+                let req_id_wait = req_id.clone();
+                let aid = approval_id.clone();
+                tokio::spawn(async move {
+                    let decision = store.wait_for_decision(&aid).await;
+                    let _ = tx_wait.send(
+                        serde_json::to_string(&ResponseFrame::success(
+                            &req_id_wait,
+                            json!({"approvalId": aid, "decision": decision}),
+                        ))
+                        .unwrap(),
+                    );
+                });
+            }
+        }
+        "exec.approvals.node.get" => {
+            let node_id = params
+                .get("nodeId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if node_id.is_empty() {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::InvalidRequest, "nodeId required"),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                let approvals = exec_approvals.get_node_approvals(&node_id).await;
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::success(
+                        &req_id,
+                        json!({"nodeId": node_id, "approvals": approvals}),
+                    ))
+                    .unwrap(),
+                );
+            }
+        }
+        "exec.approvals.node.set" => {
+            let node_id = params
+                .get("nodeId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if node_id.is_empty() {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::InvalidRequest, "nodeId required"),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::success(
+                        &req_id,
+                        json!({"ok": true, "nodeId": node_id}),
+                    ))
+                    .unwrap(),
+                );
+            }
+        }
+        // Enhanced sessions.resolve with agent/model context
+        "sessions.resolve" => {
+            let key = params
+                .get("key")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if key.is_empty() {
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::error(
+                        &req_id,
+                        error_shape(ErrorCode::InvalidRequest, "key required"),
+                    ))
+                    .unwrap(),
+                );
+            } else {
+                // Real session resolution from chat_store + agent_store
+                let cfg = crate::config::loader::load_config().unwrap_or_default();
+                let messages = chat_store.get_messages(&key).await;
+                let session_exists = !messages.is_empty();
+                let session_agent = chat_store.get_session_meta(&key, "agent_id").await;
+                let requested_agent = params
+                    .get("agentId")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                let resolved_agent = requested_agent
+                    .or(session_agent)
+                    .unwrap_or_else(|| crate::agent::scope::resolve_default_agent_id(&cfg));
+                let model = cfg.primary_model().unwrap_or_default();
+                let message_count = messages.len();
+                let _ = tx.send(
+                    serde_json::to_string(&ResponseFrame::success(
+                        &req_id,
+                        json!({
+                            "key": key,
+                            "agentId": resolved_agent,
+                            "model": model,
+                            "exists": session_exists,
+                            "messageCount": message_count,
+                            "resolved": true,
+                        }),
+                    ))
+                    .unwrap(),
+                );
+            }
+        }
+
         // ── 3.8: Plugin fallback dispatch ──
         // Matches TS `opts.extraHandlers?.[req.method]` in `handleGatewayRequest`
         _ => {
@@ -2736,7 +3217,7 @@ async fn handle_authenticated_message(
 // LLM calls now go through auto_reply::dispatch::dispatch_inbound_message
 // which provides the full 16-step pipeline matching TypeScript's dispatchInboundMessage.
 
-fn chrono_ts() -> u64 {
+pub fn chrono_ts() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

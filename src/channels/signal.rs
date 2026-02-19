@@ -38,13 +38,39 @@ impl ChannelPlugin for SignalChannel {
         &self,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
         Box::pin(async {
-            if self.phone.is_none() {
-                self.status.store(STATUS_ERROR, Ordering::SeqCst);
-                return Err("signal phone number not configured".into());
-            }
+            let phone = match &self.phone {
+                Some(p) if !p.is_empty() => p.clone(),
+                _ => {
+                    self.status.store(STATUS_ERROR, Ordering::SeqCst);
+                    return Err("signal phone number not configured".into());
+                }
+            };
             self.status.store(STATUS_CONNECTING, Ordering::SeqCst);
-            self.status.store(STATUS_CONNECTED, Ordering::SeqCst);
-            Ok(())
+            // Check signal-cli JSON-RPC availability (default port 8080)
+            let client = reqwest::Client::new();
+            let rpc_url = std::env::var("SIGNAL_CLI_RPC_URL")
+                .unwrap_or_else(|_| "http://localhost:8080/api/v1/rpc".to_string());
+            match client
+                .post(&rpc_url)
+                .json(&serde_json::json!({
+                    "jsonrpc": "2.0", "method": "listAccounts", "id": 1
+                }))
+                .send()
+                .await
+            {
+                Ok(resp) if resp.status().is_success() => {
+                    self.status.store(STATUS_CONNECTED, Ordering::SeqCst);
+                    Ok(())
+                }
+                Ok(resp) => {
+                    self.status.store(STATUS_ERROR, Ordering::SeqCst);
+                    Err(format!("signal-cli RPC failed: HTTP {}", resp.status()))
+                }
+                Err(e) => {
+                    self.status.store(STATUS_ERROR, Ordering::SeqCst);
+                    Err(format!("signal-cli not reachable: {e}"))
+                }
+            }
         })
     }
 
@@ -68,10 +94,41 @@ impl ChannelPlugin for SignalChannel {
 
     fn send_message(
         &self,
-        _chat_id: &str,
-        _text: &str,
+        chat_id: &str,
+        text: &str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
-        Box::pin(async { Err("signal send not implemented".into()) })
+        let phone = self.phone.clone().unwrap_or_default();
+        let recipient = chat_id.to_string();
+        let message = text.to_string();
+        Box::pin(async move {
+            if phone.is_empty() {
+                return Err("signal phone not configured".into());
+            }
+            let rpc_url = std::env::var("SIGNAL_CLI_RPC_URL")
+                .unwrap_or_else(|_| "http://localhost:8080/api/v1/rpc".to_string());
+            let client = reqwest::Client::new();
+            let resp = client
+                .post(&rpc_url)
+                .json(&serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "method": "send",
+                    "params": {
+                        "account": phone,
+                        "recipient": [recipient],
+                        "message": message,
+                    },
+                    "id": 1
+                }))
+                .send()
+                .await
+                .map_err(|e| format!("signal send error: {e}"))?;
+            if resp.status().is_success() {
+                Ok(())
+            } else {
+                let body = resp.text().await.unwrap_or_default();
+                Err(format!("signal send failed: {body}"))
+            }
+        })
     }
 }
 
@@ -80,12 +137,12 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn signal_stub_lifecycle() {
+    async fn signal_channel_basics() {
         let ch = SignalChannel::new(Some("+15551234567".into()));
         assert_eq!(ch.id(), "signal");
+        assert_eq!(ch.label(), "Signal");
         assert_eq!(ch.status(), ChannelStatus::Disconnected);
-        ch.start().await.unwrap();
-        assert_eq!(ch.status(), ChannelStatus::Connected);
+        // start() makes real HTTP call to signal-cli — only test stop here
         ch.stop().await.unwrap();
         assert_eq!(ch.status(), ChannelStatus::Disconnected);
     }

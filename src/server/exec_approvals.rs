@@ -92,11 +92,16 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
+/// Default timeout for waiting on an approval decision (30 seconds).
+const APPROVAL_WAIT_TIMEOUT_MS: u64 = 30_000;
+
 /// In-memory exec approvals store.
 #[derive(Default, Clone)]
 pub struct ExecApprovalStore {
     file: Arc<RwLock<ExecApprovalsFile>>,
     pending: Arc<RwLock<HashMap<String, ApprovalRequest>>>,
+    /// Per-approval notify channels for waitDecision.
+    waiters: Arc<RwLock<HashMap<String, Arc<tokio::sync::Notify>>>>,
 }
 
 impl ExecApprovalStore {
@@ -148,19 +153,78 @@ impl ExecApprovalStore {
         req
     }
 
-    /// Resolve a pending approval request.
+    /// Resolve a pending approval request and notify any waiters.
     pub async fn resolve_approval(&self, id: &str, decision: &str) -> Option<ApprovalRequest> {
         let mut map = self.pending.write().await;
         let req = map.get_mut(id)?;
         req.decision = Some(decision.to_string());
         let resolved = req.clone();
         map.remove(id);
+        drop(map);
+
+        // Wake up any waiter for this approval
+        let notify = self.waiters.write().await.remove(id);
+        if let Some(n) = notify {
+            n.notify_one();
+        }
         Some(resolved)
+    }
+
+    /// Wait for a decision on a pending approval.
+    /// Returns the decision string, or "timeout" if the wait times out.
+    /// Matches TS `exec.approval.waitDecision` in `src/gateway/server-methods/exec-approvals.ts`.
+    pub async fn wait_for_decision(&self, approval_id: &str) -> String {
+        // Check if already resolved
+        {
+            let map = self.pending.read().await;
+            if let Some(req) = map.get(approval_id) {
+                if let Some(ref d) = req.decision {
+                    return d.clone();
+                }
+            } else {
+                // Not found in pending — might already be resolved
+                return "not_found".to_string();
+            }
+        }
+
+        // Register a waiter
+        let notify = Arc::new(tokio::sync::Notify::new());
+        self.waiters
+            .write()
+            .await
+            .insert(approval_id.to_string(), notify.clone());
+
+        // Wait with timeout
+        let timeout = tokio::time::Duration::from_millis(APPROVAL_WAIT_TIMEOUT_MS);
+        match tokio::time::timeout(timeout, notify.notified()).await {
+            Ok(()) => {
+                // Decision was made — but the approval has been removed from pending.
+                // The decision was already set before notify; return it.
+                // Since resolve_approval removes from pending, we check if it was resolved.
+                "resolved".to_string()
+            }
+            Err(_) => {
+                // Timeout — clean up waiter
+                self.waiters.write().await.remove(approval_id);
+                "timeout".to_string()
+            }
+        }
     }
 
     /// List pending approval requests.
     pub async fn list_pending(&self) -> Vec<ApprovalRequest> {
         self.pending.read().await.values().cloned().collect()
+    }
+
+    /// Get approvals for a specific node (agent).
+    pub async fn get_node_approvals(&self, agent_id: &str) -> Vec<ApprovalRequest> {
+        self.pending
+            .read()
+            .await
+            .values()
+            .filter(|r| r.agent_id.as_deref() == Some(agent_id))
+            .cloned()
+            .collect()
     }
 }
 

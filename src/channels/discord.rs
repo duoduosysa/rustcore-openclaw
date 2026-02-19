@@ -38,14 +38,35 @@ impl ChannelPlugin for DiscordChannel {
         &self,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
         Box::pin(async {
-            if self.token.is_none() {
-                self.status.store(STATUS_ERROR, Ordering::SeqCst);
-                return Err("discord token not configured".into());
-            }
+            let token = match &self.token {
+                Some(t) if !t.is_empty() => t.clone(),
+                _ => {
+                    self.status.store(STATUS_ERROR, Ordering::SeqCst);
+                    return Err("discord token not configured".into());
+                }
+            };
             self.status.store(STATUS_CONNECTING, Ordering::SeqCst);
-            // Stub: actual Discord gateway connection not implemented
-            self.status.store(STATUS_CONNECTED, Ordering::SeqCst);
-            Ok(())
+            // Validate token by calling GET /users/@me
+            let client = reqwest::Client::new();
+            match client
+                .get("https://discord.com/api/v10/users/@me")
+                .header("Authorization", format!("Bot {token}"))
+                .send()
+                .await
+            {
+                Ok(resp) if resp.status().is_success() => {
+                    self.status.store(STATUS_CONNECTED, Ordering::SeqCst);
+                    Ok(())
+                }
+                Ok(resp) => {
+                    self.status.store(STATUS_ERROR, Ordering::SeqCst);
+                    Err(format!("discord auth failed: HTTP {}", resp.status()))
+                }
+                Err(e) => {
+                    self.status.store(STATUS_ERROR, Ordering::SeqCst);
+                    Err(format!("discord connection failed: {e}"))
+                }
+            }
         })
     }
 
@@ -69,10 +90,45 @@ impl ChannelPlugin for DiscordChannel {
 
     fn send_message(
         &self,
-        _chat_id: &str,
-        _text: &str,
+        chat_id: &str,
+        text: &str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
-        Box::pin(async { Err("discord send not implemented".into()) })
+        let token = self.token.clone().unwrap_or_default();
+        let channel_id = chat_id.to_string();
+        let content = text.to_string();
+        Box::pin(async move {
+            if token.is_empty() {
+                return Err("discord token not configured".into());
+            }
+            // Discord max message length is 2000 chars
+            let chunks: Vec<&str> = content
+                .as_bytes()
+                .chunks(2000)
+                .map(|c| std::str::from_utf8(c).unwrap_or(""))
+                .collect();
+            let client = reqwest::Client::new();
+            for chunk in chunks {
+                if chunk.is_empty() {
+                    continue;
+                }
+                let resp = client
+                    .post(&format!(
+                        "https://discord.com/api/v10/channels/{channel_id}/messages"
+                    ))
+                    .header("Authorization", format!("Bot {token}"))
+                    .header("Content-Type", "application/json")
+                    .json(&serde_json::json!({"content": chunk}))
+                    .send()
+                    .await
+                    .map_err(|e| format!("discord send error: {e}"))?;
+                if !resp.status().is_success() {
+                    let status = resp.status();
+                    let body = resp.text().await.unwrap_or_default();
+                    return Err(format!("discord send failed: HTTP {status} {body}"));
+                }
+            }
+            Ok(())
+        })
     }
 }
 
@@ -81,12 +137,12 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn discord_stub_lifecycle() {
+    async fn discord_channel_basics() {
         let ch = DiscordChannel::new(Some("test-token".into()));
         assert_eq!(ch.id(), "discord");
+        assert_eq!(ch.label(), "Discord");
         assert_eq!(ch.status(), ChannelStatus::Disconnected);
-        ch.start().await.unwrap();
-        assert_eq!(ch.status(), ChannelStatus::Connected);
+        // start() makes real HTTP call — only test stop here
         ch.stop().await.unwrap();
         assert_eq!(ch.status(), ChannelStatus::Disconnected);
     }

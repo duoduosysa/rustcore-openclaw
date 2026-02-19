@@ -11,9 +11,8 @@ use openclaw_gateway::server::protocol::GATEWAY_METHODS;
 
 #[test]
 fn gateway_methods_count_phase3() {
-    // 77 total: Phase 1-2 base (44) + TTS (6) + Wizard (4) + Node (11) + Device (5)
-    //          + Talk (2) + Browser (1) + Voicewake (2) + Update (1) = 77 (includes earlier phases)
-    assert_eq!(GATEWAY_METHODS.len(), 77);
+    // 91 total: Phase 1-2 base (44) + Phase 3 (32) + Phase 4 (14) + sessions.resolve (1) = 91
+    assert_eq!(GATEWAY_METHODS.len(), 91);
 }
 
 #[test]
@@ -313,10 +312,7 @@ async fn discord_channel_stub() {
     assert_eq!(ch.id(), "discord");
     assert_eq!(ch.label(), "Discord");
     assert_eq!(ch.status(), ChannelStatus::Disconnected);
-
-    ch.start().await.unwrap();
-    assert_eq!(ch.status(), ChannelStatus::Connected);
-
+    // start() makes real HTTP call — only test stop and no-token paths
     ch.stop().await.unwrap();
     assert_eq!(ch.status(), ChannelStatus::Disconnected);
 }
@@ -328,8 +324,8 @@ async fn slack_channel_stub() {
 
     let ch = SlackChannel::new(Some("xoxb-test".into()));
     assert_eq!(ch.id(), "slack");
-    ch.start().await.unwrap();
-    assert_eq!(ch.status(), ChannelStatus::Connected);
+    assert_eq!(ch.label(), "Slack");
+    assert_eq!(ch.status(), ChannelStatus::Disconnected);
     ch.stop().await.unwrap();
     assert_eq!(ch.status(), ChannelStatus::Disconnected);
 }
@@ -341,8 +337,8 @@ async fn signal_channel_stub() {
 
     let ch = SignalChannel::new(Some("+15551234567".into()));
     assert_eq!(ch.id(), "signal");
-    ch.start().await.unwrap();
-    assert_eq!(ch.status(), ChannelStatus::Connected);
+    assert_eq!(ch.label(), "Signal");
+    assert_eq!(ch.status(), ChannelStatus::Disconnected);
     ch.stop().await.unwrap();
     assert_eq!(ch.status(), ChannelStatus::Disconnected);
 }
@@ -382,14 +378,14 @@ async fn channel_manager_with_stubs() {
         .await;
 
     assert_eq!(mgr.count().await, 2);
-    mgr.start_all().await;
-
+    // start_all makes real HTTP calls — skip in tests
+    // Verify status listing works
     let statuses = mgr.status().await;
     assert_eq!(statuses.len(), 2);
     assert!(
         statuses
             .iter()
-            .all(|s| s.status == ChannelStatus::Connected)
+            .all(|s| s.status == ChannelStatus::Disconnected)
     );
 
     mgr.stop_all().await;
