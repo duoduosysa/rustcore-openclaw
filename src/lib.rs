@@ -5,6 +5,7 @@ pub mod auto_reply;
 pub mod channels;
 pub mod config;
 pub mod cron;
+pub mod embedded_ui;
 pub mod error;
 pub mod hooks;
 pub mod llm;

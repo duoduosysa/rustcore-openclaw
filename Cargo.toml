@@ -32,6 +32,8 @@ ed25519-dalek = { version = "2", features = ["rand_core"] }
 sha2 = "0.10"
 rand = "0.8"
 wasmtime = "27"
+rust-embed = "8"
+mime_guess = "2"
 
 [dev-dependencies]
 assert_cmd = "2.1.2"

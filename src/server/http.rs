@@ -72,14 +72,8 @@ pub fn create_router(state: ServerState) -> Router {
         ),
     );
 
-    // Static files: serve from ~/.openclaw/static/ if it exists (SPA assets)
-    let static_dir = crate::config::loader::resolve_state_dir().join("static");
-    let static_service = tower_http::services::ServeDir::new(&static_dir).not_found_service(
-        axum::routing::get(|| async { axum::response::Html("<!-- no static files -->") }),
-    );
-
     Router::new()
-        .route("/", get(chat_ui_handler))
+        .route("/", get(crate::embedded_ui::spa_index_handler))
         .route("/health", get(health_handler))
         .route("/ws", get(ws_upgrade_handler))
         .route("/hooks/{name}", post(hooks_handler))
@@ -88,125 +82,12 @@ pub fn create_router(state: ServerState) -> Router {
             "/v1/chat/completions",
             post(openai_chat_completions_handler),
         )
-        .nest_service("/static", static_service)
+        // Embedded SPA static assets (JS, CSS, images, fonts)
+        .route("/{*path}", get(crate::embedded_ui::spa_asset_handler))
         .layer(csp_layer)
         .layer(cors)
         .with_state(state)
 }
-
-/// Serve a simple chat web UI for browser-based testing.
-async fn chat_ui_handler() -> axum::response::Html<&'static str> {
-    axum::response::Html(CHAT_UI_HTML)
-}
-
-const CHAT_UI_HTML: &str = r#"<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>OpenClaw Gateway</title>
-<style>
-* { margin: 0; padding: 0; box-sizing: border-box; }
-body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #1a1a2e; color: #e0e0e0; height: 100vh; display: flex; flex-direction: column; }
-#header { padding: 12px 20px; background: #16213e; border-bottom: 1px solid #0f3460; display: flex; align-items: center; gap: 12px; }
-#header h1 { font-size: 16px; color: #e94560; }
-#status { font-size: 12px; padding: 3px 8px; border-radius: 10px; background: #333; }
-#status.connected { background: #1b5e20; color: #a5d6a7; }
-#status.disconnected { background: #b71c1c; color: #ef9a9a; }
-#messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 8px; }
-.msg { max-width: 80%; padding: 10px 14px; border-radius: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; font-size: 14px; }
-.msg.user { align-self: flex-end; background: #0f3460; color: #fff; border-bottom-right-radius: 4px; }
-.msg.assistant { align-self: flex-start; background: #222; color: #e0e0e0; border-bottom-left-radius: 4px; }
-.msg.system { align-self: center; background: transparent; color: #888; font-size: 12px; font-style: italic; }
-#input-area { padding: 12px 16px; background: #16213e; border-top: 1px solid #0f3460; display: flex; gap: 8px; }
-#input { flex: 1; padding: 10px 14px; border: 1px solid #0f3460; border-radius: 8px; background: #1a1a2e; color: #fff; font-size: 14px; outline: none; }
-#input:focus { border-color: #e94560; }
-#send { padding: 10px 20px; border: none; border-radius: 8px; background: #e94560; color: #fff; font-size: 14px; cursor: pointer; }
-#send:hover { background: #c73e54; }
-#send:disabled { background: #555; cursor: not-allowed; }
-</style>
-</head>
-<body>
-<div id="header">
-  <h1>🦀 OpenClaw Gateway</h1>
-  <span id="status" class="disconnected">未连接</span>
-</div>
-<div id="messages"></div>
-<div id="input-area">
-  <input id="input" placeholder="输入消息..." autocomplete="off" />
-  <button id="send" disabled>发送</button>
-</div>
-<script>
-const msgDiv = document.getElementById('messages');
-const input = document.getElementById('input');
-const sendBtn = document.getElementById('send');
-const statusEl = document.getElementById('status');
-let ws, connected = false, msgId = 0, currentAssistant = null;
-
-function addMsg(role, text) {
-  const div = document.createElement('div');
-  div.className = 'msg ' + role;
-  div.textContent = text;
-  msgDiv.appendChild(div);
-  msgDiv.scrollTop = msgDiv.scrollHeight;
-  return div;
-}
-
-function connect() {
-  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  ws = new WebSocket(proto + '//' + location.host + '/ws');
-  ws.onopen = () => {
-    ws.send(JSON.stringify({type:'req',id:String(++msgId),method:'connect',params:{minProtocol:3,maxProtocol:3,client:{id:'web-ui',version:'dev',platform:'browser',mode:'operator'},auth:{token:'test'}}}));
-  };
-  ws.onmessage = (e) => {
-    try {
-      const data = JSON.parse(e.data);
-      if (data.type === 'res' && data.ok && data.payload && data.payload.type === 'hello-ok') {
-        connected = true;
-        statusEl.textContent = '已连接';
-        statusEl.className = 'connected';
-        sendBtn.disabled = false;
-        addMsg('system', '已连接到 Gateway — 可以开始对话');
-      } else if (data.type === 'event' && data.event === 'connect.challenge') {
-        // ignore challenge, connect is sent on open
-      } else if (data.type === 'event' && data.event === 'chat') {
-        const p = data.payload || {};
-        if (p.delta) {
-          if (!currentAssistant) { currentAssistant = addMsg('assistant', ''); }
-          currentAssistant.textContent += p.delta;
-          msgDiv.scrollTop = msgDiv.scrollHeight;
-        }
-        if (p.done) { currentAssistant = null; }
-      } else if (data.type === 'res' && data.ok && data.payload && data.payload.runId) {
-        // chat.send ack — streaming will follow
-      }
-    } catch(err) {}
-  };
-  ws.onclose = () => {
-    connected = false;
-    statusEl.textContent = '已断开';
-    statusEl.className = 'disconnected';
-    sendBtn.disabled = true;
-    addMsg('system', '连接已断开，3秒后重连...');
-    setTimeout(connect, 3000);
-  };
-}
-
-function send() {
-  const text = input.value.trim();
-  if (!text || !connected) return;
-  addMsg('user', text);
-  currentAssistant = null;
-  ws.send(JSON.stringify({type:'req',id:String(++msgId),method:'chat.send',params:{sessionKey:'webchat',message:text,idempotencyKey:'m'+msgId}}));
-  input.value = '';
-}
-
-sendBtn.onclick = send;
-input.onkeydown = (e) => { if (e.key === 'Enter') send(); };
-connect();
-</script>
-</body>
-</html>"#;
 
 /// WebSocket upgrade handler.
 /// Matches TypeScript `attachGatewayUpgradeHandler` in `src/gateway/server-http.ts`.
