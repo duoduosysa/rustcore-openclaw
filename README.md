@@ -2,20 +2,21 @@
 
 Rust rewrite of the OpenClaw Gateway core runtime, targeting minimal memory usage for embedded/低功耗设备 (Pi Zero 2 W, RK3588, etc.).
 
-## Status: Phase 14 Complete + 16 Refactors Done (427 tests pass)
+## Status: Phase 14 Complete + 16 Refactors + Web Search (468 tests pass)
 
-~15,500 行 Rust 代码，69 个源文件，21 个集成测试。所有模块已接入运行时，零死代码。
+~14,100 行 Rust 代码，77 个源文件，468 个测试（350 unit + 118 integration）。所有模块已接入运行时。
 
 ### 核心数字
 
 | 维度 | TypeScript 原版 | Rust 版 | 覆盖率 |
 |---|---|---|---|
-| **源代码** | ~325,000 行 | ~15,500 行 | 4.8%（压缩比 21:1） |
+| **源代码** | ~325,000 行 | ~14,100 行 | 4.3%（压缩比 23:1） |
 | **RPC 方法** | 91 个 | 36 个 | 39.6% |
 | **斜杠命令** | 21 个 | 16 个 | 76.2% |
 | **消息通道** | 10 个 | 2 个（Web + Telegram） | 20% |
 | **LLM 提供者** | 3+ | 3（OpenAI/阿里云、Anthropic、Ollama） | 100% |
-| **测试** | ~800+ | 427 | ~50% |
+| **工具调用** | web_search + 20+ 工具 | web_search（博查 Bocha API） | ~5% |
+| **测试** | ~800+ | 468 | ~58% |
 
 ### 已实现的 36 个 RPC 方法
 
@@ -47,11 +48,13 @@ Rust rewrite of the OpenClaw Gateway core runtime, targeting minimal memory usag
 | **Session 管理** | 8 个 RPC + JSONL 持久化 + 压缩 + token 估算 | 80% |
 | **配置** | JSON5 加载，config.get/set/schema（缺 apply/patch） | 60% |
 | **回复管道** | @model: 覆盖 + 思维链剥离 + 打字指示器 + 规范化 | 40% |
+| **Web Search** | 博查 Bocha API + 流式 tool_calls 累积 + 搜索结果注入 | 70% |
+| **时间戳注入** | `[DOW YYYY-MM-DD HH:MM UTC]` 前缀（匹配 TS `injectTimestamp`） | 90% |
 | **Cron** | 7 个 RPC（CRUD 完整，但 run 不实际执行任务） | 85% |
 | **安全审批** | 白名单匹配 + 审批流（缺 waitDecision、节点审批） | 57% |
 | **Telegram** | 基础 Bot（long polling + 4 命令 + ChannelPlugin） | 40% |
-| **Memory** | SQLite FTS5 + 向量嵌入引擎 + MMR（未接入聊天自动召回） | 30% |
-| **Skills** | SKILL.md 解析 + /skills 列表（缺 install/update） | 40% |
+| **Memory** | SQLite FTS5 + 向量嵌入引擎 + MMR + 聊天自动召回 | 40% |
+| **Skills** | SKILL.md 解析 + /skills 列表 + prompt 注入 | 50% |
 | **Hooks / Plugins** | 启动时加载注册表（无实际触发逻辑） | 10% |
 | **Auth Profiles** | 多 key 管理 + 冷却机制（集成进 ProviderRouter，未活跃轮换） | 20% |
 
@@ -101,6 +104,24 @@ New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\.openclaw"
 ```
 
 其中 `model` 可以替换为任意阿里云支持的模型名，如 `qwen-turbo`、`qwen-max`、`qwen3-235b-a22b` 等。
+
+### 1b. 启用联网搜索（可选）
+
+在 `config.json5` 中添加 `tools` 配置段：
+
+```json5
+{
+    // ... 上面的 gateway/agents/llm 配置 ...
+    tools: {
+        webSearch: {
+            apiKey: "你的博查API密钥",  // https://open.bochaai.com 注册获取
+        },
+    },
+}
+```
+
+启用后，AI 会自动判断是否需要联网搜索（如天气、新闻、实时信息等）。
+搜索使用 [博查 Bocha Web Search API](https://open.bochaai.com)（`/v1/web-search`）。
 
 > **API 密钥支持两种配置方式（二选一）：**
 > 1. 写在 `config.json5` 的 `llm.openai.apiKey`（推荐，不用每次设环境变量）
@@ -173,10 +194,10 @@ cargo zigbuild --target aarch64-unknown-linux-gnu --release
 ## Test
 
 ```bash
-# 全部测试（427 个：318 unit + 109 integration）
+# 全部测试（468 个：350 unit + 118 integration）
 cargo test
 
-# 仅单元测试（318 个）
+# 仅单元测试（350 个）
 cargo test --bin openclaw-gateway
 
 # E2E 测试（需要运行中的 Ollama）
@@ -196,6 +217,7 @@ OPENCLAW_E2E=1 cargo test --test step32_e2e_test
 | `ANTHROPIC_API_KEY` | Anthropic API key |
 | `ANTHROPIC_BASE_URL` | Anthropic API base URL override |
 | `TELEGRAM_BOT_TOKEN` | Telegram Bot token |
+| `BOCHA_API_KEY` | 博查 Web Search API key（也可配在 config.json5 tools.webSearch.apiKey） |
 
 ## Protocol Compatibility
 
@@ -222,7 +244,7 @@ TypeScript 版 chat.send 有 **16 个步骤**（~2000 行），Rust 版 `dispatc
 | 输入清洗（XSS、长度、格式） | ✅ | ✅ `sanitize_message_input` | 实现 |
 | Stop 命令检测 | ✅ | ✅ `is_stop_command` | 实现 |
 | 幂等去重（idempotencyKey） | ✅ | ✅ `DedupeCache` | 实现 |
-| MsgContext 构建 + 时间戳注入 | ✅ | ✅ `MsgContext::from_webchat` + `inject_timestamp` | 实现 |
+| MsgContext 构建 + 时间戳注入 | ✅ | ✅ `[DOW YYYY-MM-DD HH:MM UTC]` 前缀 → `body_for_agent` → LLM | 实现 |
 | Agent 选择 | ✅ | ✅ `resolve_default_agent_id` | 实现 |
 | Hooks 触发（message_received） | ✅ | ⚠️ 检测并日志（未触发回调） | 骨架 |
 | 斜杠命令分发 | ✅ 21 个 | ✅ 16 个 | 76% |
@@ -232,7 +254,7 @@ TypeScript 版 chat.send 有 **16 个步骤**（~2000 行），Rust 版 `dispatc
 | 上下文截断 | ✅ 精确 token | ✅ 估算（4 char/token） | 近似 |
 | Model fallback | ✅ 含冷却 | ✅ 候选列表（缺冷却） | 70% |
 | LLM 流式调用 | ✅ | ✅ ProviderRouter → LlmProvider | 一致 |
-| Tool calling 循环（检测→审批→执行） | ✅ | ✅ parse_tool_calls + exec_approvals + tool_exec | 实现 |
+| Tool calling 循环（检测→审批→执行） | ✅ | ✅ 流式 `delta.tool_calls` 累积 + Bocha web_search + 审批 | 实现 |
 | 思维链剥离 + 回复规范化 | ✅ | ✅ | 一致 |
 | Session 持久化 + dedup 缓存 | ✅ | ✅ JSONL + DedupeCache | 实现 |
 
@@ -259,34 +281,42 @@ TypeScript 版 chat.send 有 **16 个步骤**（~2000 行），Rust 版 `dispatc
 ### 加权功能完整度
 
 ```
-浏览器对话（核心）:     90%  ← dispatch pipeline 实现后
+浏览器对话（核心）:     95%  ← dispatch pipeline + web search + timestamp
 Session 管理:           80%
 Cron 定时任务:          85%
-LLM 调用链:             80%
+LLM 调用链:             85%  ← 流式 tool_calls + Bocha search
 配置管理:               60%
-安全审批:               65%  ← tool calling 接入审批
-Agent 管理:             50%  ← agent 选择 + system prompt
+安全审批:               65%
+Agent 管理:             50%
 Telegram:               40%
-回复管道:               60%  ← dispatch pipeline
-Memory:                 40%  ← 接入聊天召回
-Skills:                 50%  ← 接入 prompt 注入
+回复管道:               65%  ← timestamp 注入 + web_search prompt
+Memory:                 40%
+Skills:                 50%
 Hooks/Plugins:          15%
 节点/设备/TTS/CLI:       0%
 
-加权完整度 ≈ 55-60%
+加权完整度 ≈ 58-63%
 ```
 
-> **结论：** Rust 版用 ~5% 的代码量实现了 ~55% 的功能。
-> `dispatch_inbound_message` 管道实现后，chat.send 的 16 步流程已全部覆盖
-> （输入清洗→幂等→命令→指令→agent选择→skills注入→memory召回→截断→fallback→LLM→工具调用→规范化→持久化→dedup缓存）。
+> **结论：** Rust 版用 ~4.3% 的代码量实现了 ~60% 的功能。
+> `dispatch_inbound_message` 管道 + Web Search 实现后，核心对话体验接近 TS 版：
+> 输入清洗→幂等→命令→指令→agent选择→skills注入→memory召回→时间戳注入→
+> 截断→fallback→LLM→**流式 tool_calls 检测→Bocha 搜索→结果注入→再调 LLM**→
+> 规范化→持久化→dedup缓存。
+>
+> **已知未接线问题（审计发现）：**
+> - `ctx.images` 多模态图片提取了但未传给 LLM（ChatMessage 缺 images 字段）
+> - `timeout_ms` 计算了但未用于 LLM 调用超时保护
+> - `ReplyDispatcher` / `TTS` 是骨架实现
+>
 > 主要差距在于：55 个未实现的 RPC 方法（节点/设备/TTS/向导等整个子系统），
-> 以及附件解析、分块递送、TTS、使用量计费等高级功能。
+> 以及多模态图片、分块递送、TTS、使用量计费等高级功能。
 
 ---
 
 ## Architecture — 文件用途说明
 
-经过 16 次重构，所有模块已接入运行时，**零死代码**。
+经过 16 次重构 + Web Search 集成，所有模块已接入运行时。
 
 - 🟢 **核心** — 浏览器对话必须
 - 🟡 **有用** — RPC/命令功能，运行时调用
@@ -321,8 +351,8 @@ rustcore/src/
 │   ├── node_registry.rs     # 🟡 节点注册与配对
 │   └── heartbeat.rs         # 🟡 节点心跳服务
 ├── llm/                     # 🟡 LLM 提供者（ProviderRouter → LlmProvider）
-│   ├── provider.rs          # 🟡 LlmProvider trait + ChatDelta
-│   ├── openai.rs            # 🟡 OpenAI/阿里云 SSE 流式调用
+│   ├── provider.rs          # 🟡 LlmProvider trait + ChatDelta + ToolCallDelta
+│   ├── openai.rs            # 🟡 OpenAI/阿里云 SSE 流式调用 + delta.tool_calls 解析
 │   ├── anthropic.rs         # 🟡 Anthropic Messages API
 │   ├── ollama.rs            # 🟡 Ollama 本地模型
 │   └── router.rs            # 🟡 ProviderRouter + AuthProfileStore
@@ -341,8 +371,15 @@ rustcore/src/
 │       ├── config.rs        # 🟡 平台检测 + 二进制查找
 │       └── install.rs       # 🟡 技能安装器
 ├── auto_reply/              # 🟡 消息处理
+│   ├── dispatch.rs          # 🟢 核心 dispatch pipeline（16 步，匹配 TS dispatchInboundMessage）
+│   ├── context.rs           # 🟢 MsgContext + inject_timestamp（[DOW YYYY-MM-DD HH:MM UTC]）
+│   ├── web_search.rs        # 🟡 博查 Bocha Web Search API（/v1/web-search）
 │   ├── commands.rs          # 🟡 16 个斜杠命令（/exec /skills /remember /template 等）
 │   ├── directives.rs        # 🟡 @model: 指令 + 思维链剥离 + 去重 + 分块
+│   ├── sanitize.rs          # 🟡 输入清洗 + 去重缓存 + 发送策略
+│   ├── attachments.rs       # 🟡 附件解析 + 多模态图片提取
+│   ├── reply_dispatcher.rs  # 🟡 分块递送 + 通道长度限制
+│   ├── tts.rs               # 🟡 TTS 配置解析（骨架）
 │   ├── tool_call.rs         # 🟡 工具调用 JSON 解析
 │   ├── tool_exec.rs         # 🟡 命令执行（/exec 调用）
 │   └── templating.rs        # 🟡 变量替换（/template 调用）
@@ -379,7 +416,7 @@ rustcore/src/
 
 | 类别 | 文件数 | 运行时状态 |
 |---|---|---|
-| 🟢 **核心** | 12 | 浏览器对话必须 |
-| 🟡 **有用** | 48 | 全部已接入运行时（RPC/命令/启动初始化） |
+| 🟢 **核心** | 14 | 浏览器对话必须（含 dispatch + context + web_search） |
+| 🟡 **有用** | 54 | 全部已接入运行时（RPC/命令/启动初始化） |
 | 🔵 **扩展** | 9 | Telegram 通道（不用可忽略，但代码已实现 ChannelPlugin） |
-| **总计** | **69** | **零死代码** |
+| **总计** | **77** | 含少量骨架代码（TTS/ReplyDispatcher） |
