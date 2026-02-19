@@ -116,9 +116,9 @@ impl ExecApprovalStore {
         if let Some(agents) = &file.agents {
             if let Some(agent) = agents.get(agent_id) {
                 if let Some(allowlist) = &agent.allowlist {
-                    return allowlist.iter().any(|entry| {
-                        command_matches_pattern(command, &entry.pattern)
-                    });
+                    return allowlist
+                        .iter()
+                        .any(|entry| command_matches_pattern(command, &entry.pattern));
                 }
             }
         }
@@ -128,7 +128,12 @@ impl ExecApprovalStore {
     }
 
     /// Submit an approval request.
-    pub async fn request_approval(&self, command: &str, agent_id: Option<&str>, session_key: Option<&str>) -> ApprovalRequest {
+    pub async fn request_approval(
+        &self,
+        command: &str,
+        agent_id: Option<&str>,
+        session_key: Option<&str>,
+    ) -> ApprovalRequest {
         let id = uuid::Uuid::new_v4().to_string();
         let req = ApprovalRequest {
             id: id.clone(),
@@ -190,7 +195,9 @@ mod tests {
         let store = ExecApprovalStore::default();
 
         // Request approval
-        let req = store.request_approval("rm -rf /tmp/test", Some("main"), None).await;
+        let req = store
+            .request_approval("rm -rf /tmp/test", Some("main"), None)
+            .await;
         assert_eq!(req.command, "rm -rf /tmp/test");
         assert!(req.decision.is_none());
 
@@ -218,8 +225,18 @@ mod tests {
                 "main".to_string(),
                 ExecApprovalAgent {
                     allowlist: Some(vec![
-                        AllowlistEntry { id: None, pattern: "git *".to_string(), last_used_at: None, last_used_command: None },
-                        AllowlistEntry { id: None, pattern: "npm install".to_string(), last_used_at: None, last_used_command: None },
+                        AllowlistEntry {
+                            id: None,
+                            pattern: "git *".to_string(),
+                            last_used_at: None,
+                            last_used_command: None,
+                        },
+                        AllowlistEntry {
+                            id: None,
+                            pattern: "npm install".to_string(),
+                            last_used_at: None,
+                            last_used_command: None,
+                        },
                     ]),
                     ..Default::default()
                 },
