@@ -1,6 +1,6 @@
 {
     gateway: {
-        port: 18789,
+        port: 18790,
         auth: { mode: "token", token: "test" },
     },
     agents: {
