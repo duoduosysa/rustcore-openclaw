@@ -1,0 +1,74 @@
+{% extends "admin/base.html" %}
+{% block title %}搜索 ClawHub{% endblock %}
+{% block content %}
+<h1>搜索 ClawHub Skills</h1>
+
+{% if let Some(msg) = flash_ok %}
+<div class="flash flash-ok">{{ msg }}</div>
+{% endif %}
+{% if let Some(msg) = flash_err %}
+<div class="flash flash-err">{{ msg }}</div>
+{% endif %}
+
+<div class="card">
+  <form method="get" action="/skills/search" class="search-bar" style="margin-bottom:0">
+    <input type="search" name="q" value="{{ query }}" placeholder="搜索 skill，例如：postgres、weather、github..." autofocus>
+    <button type="submit" class="btn btn-primary">搜索</button>
+  </form>
+</div>
+
+{% if !query.is_empty() %}
+<div class="card">
+  <h2>搜索结果：「{{ query }}」</h2>
+  {% if let Some(err) = search_error %}
+  <div class="flash flash-err">{{ err }}</div>
+  {% else if results.is_empty() %}
+  <p class="muted">没有找到匹配的 skill。</p>
+  {% else %}
+  <table>
+    <thead>
+      <tr>
+        <th>名称</th>
+        <th>描述</th>
+        <th>版本</th>
+        <th style="width:80px">操作</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for s in results %}
+      <tr>
+        <td>
+          <a href="/skills/detail?slug={{ s.slug }}&q={{ query }}" style="font-weight:700;color:#58a6ff">{{ s.name
+            }}</a>
+          <br><span class="muted">{{ s.slug }}</span>
+        </td>
+        <td>{{ s.description|truncate(120) }}</td>
+        <td class="muted">{{ s.version.as_deref().unwrap_or("-") }}</td>
+        <td>
+          {% if s.installed %}
+          <span class="badge badge-ok">已安装</span>
+          {% else %}
+          <form method="post" action="/skills/install">
+            <input type="hidden" name="slug" value="{{ s.slug }}">
+            <input type="hidden" name="name" value="{{ s.name }}">
+            <button type="submit" class="btn btn-primary btn-sm">安装</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</div>
+{% endif %}
+
+<div class="card">
+  <h2>提示</h2>
+  <ul style="padding-left:20px;color:#8b949e">
+    <li>搜索会查询 <a href="https://clawhub.com" target="_blank">clawhub.com</a> 在线 skill 注册中心</li>
+    <li>安装会下载 SKILL.md 到 workspace/skills/ 目录</li>
+    <li>已安装的 skill 不会被覆盖</li>
+  </ul>
+</div>
+{% endblock %}

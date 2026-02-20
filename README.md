@@ -2,15 +2,15 @@
 
 Rust rewrite of the OpenClaw Gateway core runtime, targeting minimal memory usage for embedded/低功耗设备 (Pi Zero 2 W, RK3588, etc.).
 
-## Status: Phase 1+2+3+4 Complete + WASM Plugin System + Gateway Infra (661 tests pass)
+## Status: Phase 1+2+3+4 Complete + WASM Plugin System + Gateway Infra + 双端口 Admin UI (667 tests pass)
 
-~24,000 行 Rust 代码，115+ 个源文件，661 个测试。Phase 1（协议对齐）+ Phase 2（管道补全）+ Phase 3（子系统补全）+ Phase 4（精度补全 + 通道完善）全部完成。
+~29,000 行 Rust 代码 + 6 个 HTML 模板，134 个源文件，43 个内置 skills，667 个测试。Phase 1（协议对齐）+ Phase 2（管道补全）+ Phase 3（子系统补全）+ Phase 4（精度补全 + 通道完善）+ Phase 5（UI 集成 + Admin UI + ClawHub 集成）全部完成。
 
 ### 核心数字
 
 | 维度 | TypeScript 原版 | Rust 版 | 覆盖率 |
 |---|---|---|---|
-| **源代码** | ~325,000 行 | ~24,000 行 | 7.4%（压缩比 14:1） |
+| **源代码** | ~325,000 行 | ~29,000 行 | 8.9%（压缩比 11:1） |
 | **RPC 方法** | 91 个 | **91 个** | 100% ✨ |
 | **斜杠命令** | 21 个 | **21 个** | 100% ✨ |
 | **指令** | 4 个 (@model/@thinking/@verbose/@lane) | **4 个** | 100% ✨ |
@@ -20,7 +20,9 @@ Rust rewrite of the OpenClaw Gateway core runtime, targeting minimal memory usag
 | **WASM 插件** | 37 个 TS 扩展 | 3 个 Rust WASM 插件 + **wasmtime 真实集成** | 8% |
 | **Gateway 基础设施** | 22 个模块 | **22 个模块** | 100% ✨ |
 | **HTTP 端点** | 10+ | **8 个** (/health, /ws, /, /hooks/{name}, /v1/chat/completions, /v1/responses, /probe, /static) | 80% ✨ |
-| **测试** | ~800+ | **661** | ~83% ✨ |
+| **测试** | ~800+ | **667** | ~83% ✨ |
+| **内置 Skills** | 52 个 | **43 个**（通用 CLI skills） | 83% |
+| **Admin UI** | 无 | **Rust SSR（askama）** — 双端口，ClawHub 搜索/安装/详情 | 新增 ✨ |
 
 ### 已实现的 91 个 RPC 方法（100%）
 
@@ -101,6 +103,20 @@ Rust rewrite of the OpenClaw Gateway core runtime, targeting minimal memory usag
 - **tool_call 轮次**：5→30（匹配 TS GLOBAL_CIRCUIT_BREAKER_THRESHOLD）
 - **Gateway 基础设施 22/22**：+session_key +lanes +ws_logging +restart_sentinel
 
+### Phase 5 新增 ✨
+
+- **双端口 UI 架构**：原生 SPA（Port 18790）+ Rust SSR Admin UI（Port 18800）
+- **Admin UI（askama SSR）**：仪表盘 + 本地 skill 管理 + ClawHub 搜索/安装/详情 + 配置编辑
+- **ClawHub 集成**：`clawhub.ai` API（搜索 + 详情 + ZIP 下载解压）
+- **Skill 详情页**：⭐ Stars、⬇️ Downloads、💬 Comments、作者头像、SKILL.md 原文、一键安装
+- **43 个内置 Skills**：`rust-embed` 编译时嵌入，首次启动释放到 workspace/skills/
+- **Workspace 管理**：SOUL.md/IDENTITY.md/USER.md 等模板文件自动释放 + prompt 注入
+- **SPA 路由 fallback**：刷新 /chat、/skills 等路径时返回 index.html
+- **WebSocket 路径修正**：注入脚本将 SPA 默认 URL 修正为 `/ws`
+- **Config 路径优化**：exe 同目录 > ~/.openclaw/（方便用户修改）
+- **exe 体积优化**：strip + LTO + codegen-units=1 + opt-level=z
+- **默认端口**：18789 → 18790（避免与官方 TS 版冲突）
+
 ### 尚未实现
 
 - **34 个插件通道按需移植** — 仍是 3 个 WASM stub（Matrix/Zalo/Voice Call）
@@ -109,7 +125,16 @@ Rust rewrite of the OpenClaw Gateway core runtime, targeting minimal memory usag
 
 ---
 
-## 控制台 UI
+## 双端口 UI 架构
+
+Rust 版 Gateway 运行**两个 HTTP 服务器**：
+
+| 端口 | UI | 技术 | 说明 |
+|---|---|---|---|
+| **Port** (默认 18790) | OpenClaw 原生 Control UI | SPA (Lit+Vite) 嵌入二进制 | 官方 SPA，支持聊天、Skills、Config 等 |
+| **Port + 10** (默认 18800) | 自定义管理 UI | Rust SSR (askama 模板) | 轻量管理页面，ClawHub 搜索/安装/配置编辑 |
+
+### 原生 Control UI（Port 18790）
 
 使用官方 TS 版 Lit+Vite SPA 编译后的静态文件，通过 `rust-embed` 嵌入到 Rust 二进制中。
 
@@ -117,7 +142,8 @@ Rust rewrite of the OpenClaw Gateway core runtime, targeting minimal memory usag
 - `ui-dist/` 目录存放编译后的 SPA 产物（index.html、CSS、JS、favicon 等）
 - `rust-embed` 在编译时将所有文件作为字节数组打包进 exe
 - `embedded_ui.rs` 提供 HTTP handler，自动检测 MIME 类型，带缓存头
-- 最终 exe 是**单文件分发**，不需要外部静态文件
+- SPA 路由 fallback：刷新 `/chat`、`/skills` 等路径时自动返回 `index.html`
+- WebSocket 路径自动修正：注入脚本将 SPA 默认的 `ws://host:port` 修正为 `ws://host:port/ws`
 
 **更新 UI：**
 ```powershell
@@ -132,9 +158,87 @@ Copy-Item dist/control-ui rustcore/ui-dist -Recurse
 cd rustcore && cargo build --release
 ```
 
+### 自定义管理 UI（Port 18800）
+
+纯 Rust 服务端渲染（SSR），零前端依赖，使用 `askama` 模板引擎。
+
+**页面功能：**
+
+| 路径 | 功能 |
+|---|---|
+| `GET /` | 仪表盘：skill 数量、端口信息、快速操作 |
+| `GET /skills` | 本地已安装 skill 列表，支持过滤和删除 |
+| `GET /skills/search?q=xxx` | 搜索 ClawHub 在线注册中心，一键安装 skill |
+| `GET /skills/detail?slug=xxx` | skill 详情页：⭐/下载/评论数 + SKILL.md 内容 + 作者信息 |
+| `POST /skills/install` | 从 ClawHub 下载 SKILL.md（ZIP 解压）到 workspace/skills/ |
+| `POST /skills/delete` | 删除已安装的 skill |
+| `GET /config` | 查看/编辑 config.json5 |
+| `POST /config/save` | 保存配置文件 |
+
 **相关文件：**
-- `src/embedded_ui.rs` — rust-embed 嵌入 + axum handler
-- `ui-dist/` — SPA 编译产物（不提交到 git，构建时生成）
+- `src/admin/mod.rs` — 路由 + 7 个 handler
+- `src/admin/clawhub.rs` — ClawHub API 客户端（搜索 + 详情 + ZIP 下载解压）
+- `templates/admin/*.html` — 6 个 askama 模板（base、dashboard、skills_local、skills_search、skill_detail、config）
+
+**ClawHub 集成（`clawhub.ai` API）：**
+- **搜索**：`GET /api/search?q=xxx` — 向量语义搜索，点击 skill 名称进入详情
+- **详情**：`GET /api/skill?slug=xxx` — 显示 ⭐ Stars、⬇️ Downloads、💬 Comments、作者信息
+- **下载**：`GET /api/download?slug=xxx` — 返回 ZIP，自动解压提取 SKILL.md
+- 搜索结果显示"已安装"标记，避免重复安装
+- 详情页提供"在 ClawHub 查看（含评论）"链接
+
+---
+
+## 配置文件与 Workspace
+
+### config.json5 查找优先级
+
+1. `OPENCLAW_CONFIG_PATH` 环境变量
+2. **exe 同目录下的 `config.json5`**（推荐，方便用户修改）
+3. `~/.openclaw/config.json5`（默认）
+
+### Workspace 目录
+
+Workspace 存放 agent 人格文件和 skills，首次启动自动创建：
+
+```
+openclaw-gateway.exe        ← 主程序
+config.json5                ← 配置（exe 旁边）
+workspace/                  ← 首次启动自动创建
+  ├── AGENTS.md             ← agent 指令
+  ├── SOUL.md               ← agent 人格
+  ├── IDENTITY.md           ← 身份信息
+  ├── USER.md               ← 用户信息
+  ├── TOOLS.md              ← 工具说明
+  └── skills/               ← 43 个内置 skill（自动释放）
+      ├── github/SKILL.md
+      ├── weather/SKILL.md
+      └── ...
+```
+
+**特性：**
+- 模板文件（SOUL.md 等）内嵌在二进制中，首次启动释放到 workspace/
+- 43 个通用 bundled skills 同样内嵌，首次启动释放到 workspace/skills/
+- **已有文件不会被覆盖** — 用户修改后的内容安全
+- Workspace 文件自动注入到 AI 系统 prompt 中
+
+### Skills 系统
+
+Skill 本质上是写给 AI 看的说明书（`SKILL.md`），告诉 AI 如何使用某个 CLI 工具。
+
+**43 个内置 skill 涵盖：**
+- **开发工具**：github、coding-agent、gh-issues、tmux
+- **生产力**：notion、obsidian、trello、things-mac、himalaya（邮件）
+- **媒体**：video-frames、openai-image-gen、songsee、gifgrep
+- **智能家居**：openhue、sonoscli、eightctl
+- **AI/LLM**：gemini、oracle、summarize、openai-whisper
+- **通信**：wacli（WhatsApp）、slack、discord
+- **其他**：weather、1password、goplaces、spotify-player 等
+
+**获取更多 skill：**
+- 管理 UI 搜索安装：访问 `http://127.0.0.1:18800/skills/search`
+- ClawHub CLI：`npx clawhub search "xxx"` → `npx clawhub install my-skill`
+- 手动创建：在 `workspace/skills/<name>/SKILL.md` 创建文件
 
 ---
 
@@ -527,10 +631,12 @@ rustcore/src/
 │
 │ ── 🟢 核心（浏览器对话必须）──────────────────────
 │
-├── main.rs                  # 🟢 程序入口，初始化 hooks/plugins，启动服务器
-├── version.rs               # 🟢 版本号、协议版本常量
+├── main.rs                  # 🟢 程序入口，初始化 hooks/plugins，启动双端口服务器
+├── version.rs               # 🟢 版本号、协议版本常量（默认端口 18790）
 ├── logging.rs               # 🟢 子系统日志
 ├── error.rs                 # 🟢 错误码 + Gateway 错误类型
+├── workspace.rs             # 🟢 workspace 目录管理 + 模板/skills 释放
+├── embedded_ui.rs           # 🟢 SPA 嵌入 + WS 路径修正 + SPA 路由 fallback
 ├── config/                  # 🟢 配置系统
 │   ├── types.rs             # 🟢 配置结构体 + LLM 密钥 + fallback_models()
 │   ├── loader.rs            # 🟢 JSON5 加载/写入 + config_hash
@@ -632,12 +738,27 @@ rustcore/src/
 │   ├── signal.rs            # 🔵 Signal 通道（signal-cli JSON-RPC）✨ P4
 │   ├── imessage.rs          # 🔵 iMessage 通道（AppleScript/macOS）✨ P4
 │   └── whatsapp.rs          # 🔵 WhatsApp 通道（Cloud API）✨ P4
+├── admin/                   # 🟡 自定义管理 UI（Port + 10）
+│   ├── mod.rs               # 🟡 axum 路由 + 6 个 SSR handler
+│   └── clawhub.rs           # 🟡 ClawHub API 客户端（搜索/下载）
 └── telegram/                # 🔵 Telegram 通道
     ├── api.rs               # 🔵 Bot API 客户端
     ├── bot.rs               # 🔵 Bot 生命周期（实现 ChannelPlugin）
     ├── format.rs            # 🔵 Markdown → HTML 转换
     ├── parse.rs             # 🔵 消息解析 + 命令检测
     └── config.rs            # 🔵 Telegram 配置
+
+rustcore/templates/admin/    # 🟡 askama SSR 模板
+├── base.html                # 🟡 深色主题基础布局 + 导航
+├── dashboard.html           # 🟡 首页仪表盘
+├── skills_local.html        # 🟡 本地 skill 列表
+├── skills_search.html       # 🟡 ClawHub 搜索 + 安装
+└── config.html              # 🟡 配置编辑器
+
+rustcore/bundled-skills/     # 🟢 43 个内置 skill（编译时嵌入 exe）
+├── github/SKILL.md
+├── weather/SKILL.md
+└── ...
 
 rustcore/wit/
 └── openclaw-plugin.wit      # 🟡 WIT 接口定义（插件↔宿主 ABI 契约）
@@ -661,10 +782,10 @@ rustcore/extensions/          # 🔵 WASM 插件（独立 Rust crate）
 
 | 类别 | 文件数 | 运行时状态 |
 |---|---|---|
-| 🟢 **核心** | 18 | 浏览器对话必须（含 dispatch + 鉴权 + 配置热重载 + 维护定时器） |
-| 🟡 **有用** | 62 | 全部已接入运行时（RPC/命令/插件框架 + 发现/Tailscale/模型目录） |
+| 🟢 **核心** | 20 | 浏览器对话必须（含 dispatch + 鉴权 + workspace + embedded_ui + 配置热重载） |
+| 🟡 **有用** | 69 | 全部已接入运行时（RPC/命令/插件框架 + admin UI + 5 模板 + 43 skills） |
 | 🔵 **扩展** | 12 | Telegram + 3 个 WASM 插件（Matrix/Zalo/Voice Call） |
-| **总计** | **92** | 含少量骨架代码（TTS/ReplyDispatcher） |
+| **总计** | **101** | 双端口运行（SPA + SSR 管理页） |
 
 ---
 

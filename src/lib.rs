@@ -1,5 +1,6 @@
 // Library crate root — re-exports all modules for integration tests.
 
+pub mod admin;
 pub mod agent;
 pub mod auto_reply;
 pub mod channels;

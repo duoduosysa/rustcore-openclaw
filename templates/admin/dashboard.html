@@ -1,0 +1,51 @@
+{% extends "admin/base.html" %}
+{% block title %}首页{% endblock %}
+{% block content %}
+<h1>仪表盘</h1>
+<div class="card">
+  <div style="display:flex;gap:32px;flex-wrap:wrap">
+    <div class="stat">
+      <div class="num">{{ skill_count }}</div>
+      <div class="label">已安装 Skills</div>
+    </div>
+    <div class="stat">
+      <div class="num">{{ port }}</div>
+      <div class="label">Gateway 端口</div>
+    </div>
+    <div class="stat">
+      <div class="num">{{ admin_port }}</div>
+      <div class="label">Admin 端口</div>
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>快速操作</h2>
+  <div style="display:flex;gap:12px;flex-wrap:wrap">
+    <a href="/skills" class="btn">查看本地 Skills</a>
+    <a href="/skills/search" class="btn btn-primary">搜索 ClawHub</a>
+    <a href="/config" class="btn">查看配置</a>
+    <a href="http://127.0.0.1:{{ port }}" class="btn" target="_blank">打开 Control UI</a>
+  </div>
+</div>
+
+<div class="card">
+  <h2>最近安装的 Skills</h2>
+  {% if recent_skills.is_empty() %}
+  <p class="muted">暂无已安装的 skill。</p>
+  {% else %}
+  <table>
+    <tr>
+      <th>名称</th>
+      <th>描述</th>
+    </tr>
+    {% for s in recent_skills %}
+    <tr>
+      <td>{% if let Some(e) = s.emoji %}<span class="emoji">{{ e }}</span>{% endif %}{{ s.name }}</td>
+      <td class="muted">{{ s.description|truncate(80) }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,63 @@
+{% extends "admin/base.html" %}
+{% block title %}{{ detail.name }}{% endblock %}
+{% block content %}
+<div style="display:flex;align-items:center;gap:12px;margin-bottom:16px">
+  <a href="/skills/search?q={{ query }}" class="btn">&larr; 返回搜索</a>
+  <h1 style="margin:0">{{ detail.name }}</h1>
+</div>
+
+<div class="card">
+  <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:16px">
+    <div>
+      <p>{{ detail.description }}</p>
+      <div style="margin-top:12px;display:flex;gap:16px;flex-wrap:wrap;align-items:center">
+        <span title="Stars" style="font-size:16px">⭐ {{ detail.stars }}</span>
+        <span title="Downloads" style="font-size:16px">⬇️ {{ detail.downloads|fmt_num }}</span>
+        <span title="Comments" style="font-size:16px">💬 {{ detail.comments }}</span>
+        <span title="Versions" style="font-size:16px">📦 {{ detail.versions }}</span>
+        <span class="badge badge-info">v{{ detail.version }}</span>
+      </div>
+    </div>
+    {% if !detail.owner_handle.is_empty() %}
+    <div style="display:flex;align-items:center;gap:8px">
+      {% if !detail.owner_avatar.is_empty() %}
+      <img src="{{ detail.owner_avatar }}" alt="" style="width:32px;height:32px;border-radius:50%">
+      {% endif %}
+      <div>
+        <div style="font-weight:600;color:#f0f6fc">{{ detail.owner_name }}</div>
+        <div class="muted">@{{ detail.owner_handle }}</div>
+      </div>
+    </div>
+    {% endif %}
+  </div>
+
+  <div style="margin-top:16px;display:flex;gap:8px">
+    {% if installed %}
+    <span class="badge badge-ok" style="padding:6px 16px;font-size:14px">已安装</span>
+    {% else %}
+    <form method="post" action="/skills/install">
+      <input type="hidden" name="slug" value="{{ detail.slug }}">
+      <input type="hidden" name="name" value="{{ detail.slug }}">
+      <button type="submit" class="btn btn-primary">安装到本地</button>
+    </form>
+    {% endif %}
+    <a href="{{ detail.clawhub_url }}" target="_blank" class="btn">在 ClawHub 查看（含评论）</a>
+  </div>
+</div>
+
+{% if !detail.changelog.is_empty() %}
+<div class="card">
+  <h2>更新日志 (v{{ detail.version }})</h2>
+  <p>{{ detail.changelog }}</p>
+</div>
+{% endif %}
+
+<div class="card">
+  <h2>SKILL.md 内容</h2>
+  {% if detail.skill_md.is_empty() %}
+  <p class="muted">无法获取 SKILL.md 内容。</p>
+  {% else %}
+  <pre style="background:#0d1117;border:1px solid #30363d;border-radius:6px;padding:16px;overflow-x:auto;font-size:13px;line-height:1.5;color:#c9d1d9;white-space:pre-wrap;word-break:break-word">{{ detail.skill_md }}</pre>
+  {% endif %}
+</div>
+{% endblock %}

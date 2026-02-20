@@ -1,0 +1,30 @@
+{% extends "admin/base.html" %}
+{% block title %}配置{% endblock %}
+{% block content %}
+<h1>配置文件</h1>
+
+{% if let Some(msg) = flash_ok %}
+<div class="flash flash-ok">{{ msg }}</div>
+{% endif %}
+{% if let Some(msg) = flash_err %}
+<div class="flash flash-err">{{ msg }}</div>
+{% endif %}
+
+<div class="card">
+  <h2>config.json5</h2>
+  <p class="muted" style="margin-bottom:12px">路径：{{ config_path }}</p>
+  <form method="post" action="/config/save">
+    <textarea name="content"
+      style="width:100%;min-height:400px;background:#0d1117;border:1px solid #30363d;color:#c9d1d9;font-family:'Cascadia Code',Consolas,monospace;font-size:13px;padding:12px;border-radius:6px;resize:vertical;tab-size:2">{{ config_content }}</textarea>
+    <div style="margin-top:12px;display:flex;gap:8px">
+      <button type="submit" class="btn btn-primary">保存</button>
+      <a href="/config" class="btn">重置</a>
+    </div>
+  </form>
+</div>
+
+<div class="card">
+  <h2>Workspace 路径</h2>
+  <p><code style="background:#0d1117;padding:4px 8px;border-radius:4px">{{ workspace_dir }}</code></p>
+</div>
+{% endblock %}
