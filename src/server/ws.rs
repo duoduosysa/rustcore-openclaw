@@ -1038,12 +1038,48 @@ async fn handle_authenticated_message(
             );
         }
         "skills.status" => {
+            let cfg = crate::config::loader::load_config().unwrap_or_default();
+            let workspace_override = cfg
+                .agents
+                .as_ref()
+                .and_then(|a| a.defaults.as_ref())
+                .and_then(|d| d.workspace.as_deref());
+            let workspace_dir = crate::workspace::resolve_workspace_dir(workspace_override);
+            let skills_dir = workspace_dir.join("skills");
+            let entries = crate::agent::skills::workspace::load_skill_entries(&skills_dir);
+            let skills_json: Vec<serde_json::Value> = entries
+                .iter()
+                .map(|e| {
+                    let emoji = e.metadata.as_ref().and_then(|m| m.emoji.as_deref());
+                    let homepage = e.metadata.as_ref().and_then(|m| m.homepage.as_deref());
+                    json!({
+                        "name": e.name,
+                        "description": e.description,
+                        "source": "openclaw-bundled",
+                        "bundled": true,
+                        "filePath": e.file_path,
+                        "baseDir": std::path::Path::new(&e.file_path).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+                        "skillKey": e.name,
+                        "emoji": emoji,
+                        "homepage": homepage,
+                        "always": e.metadata.as_ref().and_then(|m| m.always).unwrap_or(false),
+                        "disabled": false,
+                        "blockedByAllowlist": false,
+                        "eligible": true,
+                        "requirements": { "bins": [], "env": [], "config": [], "os": [] },
+                        "missing": { "bins": [], "env": [], "config": [], "os": [] },
+                        "configChecks": [],
+                        "install": [],
+                    })
+                })
+                .collect();
             let _ = tx.send(
                 serde_json::to_string(&ResponseFrame::success(
                     &req_id,
                     json!({
-                        "skills": [],
-                        "agentId": params.get("agentId").and_then(|v| v.as_str()).unwrap_or("main"),
+                        "workspaceDir": workspace_dir.to_string_lossy(),
+                        "managedSkillsDir": "",
+                        "skills": skills_json,
                     }),
                 ))
                 .unwrap(),

@@ -41,6 +41,8 @@ pub async fn spa_index_handler() -> impl IntoResponse {
 }
 
 /// Serve an embedded static file by path (e.g. `assets/index-xxx.js`, `favicon.svg`).
+/// If the file is not found, fall back to index.html for SPA client-side routing
+/// (e.g. /chat, /skills, /settings all need index.html so the SPA router handles them).
 pub async fn spa_asset_handler(
     axum::extract::Path(path): axum::extract::Path<String>,
 ) -> impl IntoResponse {
@@ -58,6 +60,7 @@ pub async fn spa_asset_handler(
                     (StatusCode::INTERNAL_SERVER_ERROR, "response build error").into_response()
                 })
         }
-        None => (StatusCode::NOT_FOUND, "not found").into_response(),
+        // SPA fallback: serve index.html for any unmatched path
+        None => spa_index_handler().await.into_response(),
     }
 }

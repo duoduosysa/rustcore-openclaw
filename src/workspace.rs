@@ -116,6 +116,95 @@ pub fn ensure_workspace(workspace_dir: &Path) {
     } else {
         log.info(&format!("workspace ready: {}", workspace_dir.display()));
     }
+
+    // Deploy bundled skills to workspace/skills/
+    ensure_bundled_skills(workspace_dir, &log);
+}
+
+/// Resolve the bundled skills source directory (external, next to exe).
+/// Returns None if no skills/ directory is found next to the exe.
+fn resolve_bundled_skills_dir() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            let skills_dir = exe_dir.join("skills");
+            if skills_dir.is_dir() {
+                return Some(skills_dir);
+            }
+        }
+    }
+    None
+}
+
+/// Copy bundled skills from exe's skills/ directory to workspace/skills/.
+/// Only copies missing skills; never overwrites user-modified ones.
+fn ensure_bundled_skills(workspace_dir: &Path, log: &crate::logging::SubsystemLogger) {
+    let source_dir = match resolve_bundled_skills_dir() {
+        Some(dir) => dir,
+        None => {
+            log.debug("no bundled skills/ directory found next to exe, skipping");
+            return;
+        }
+    };
+
+    let dest_skills_dir = workspace_dir.join("skills");
+    if let Err(e) = std::fs::create_dir_all(&dest_skills_dir) {
+        log.warn(&format!("failed to create workspace skills dir: {e}"));
+        return;
+    }
+
+    let mut deployed = 0u32;
+    // Iterate over subdirectories in the source skills/ directory
+    let entries = match std::fs::read_dir(&source_dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            log.warn(&format!(
+                "failed to read skills dir {}: {e}",
+                source_dir.display()
+            ));
+            return;
+        }
+    };
+
+    for entry in entries.flatten() {
+        let entry_path = entry.path();
+        if !entry_path.is_dir() {
+            continue;
+        }
+        let skill_md = entry_path.join("SKILL.md");
+        if !skill_md.exists() {
+            continue;
+        }
+        let skill_name = match entry_path.file_name() {
+            Some(name) => name.to_string_lossy().to_string(),
+            None => continue,
+        };
+        let dest_dir = dest_skills_dir.join(&skill_name);
+        let dest_file = dest_dir.join("SKILL.md");
+        if dest_file.exists() {
+            continue;
+        }
+        if let Err(e) = std::fs::create_dir_all(&dest_dir) {
+            log.warn(&format!(
+                "failed to create skill dir {}: {e}",
+                dest_dir.display()
+            ));
+            continue;
+        }
+        match std::fs::copy(&skill_md, &dest_file) {
+            Ok(_) => deployed += 1,
+            Err(e) => {
+                log.warn(&format!("failed to copy skill {}: {e}", skill_name));
+            }
+        }
+    }
+
+    if deployed > 0 {
+        log.info(&format!(
+            "deployed {deployed} bundled skills from {} to {}",
+            source_dir.display(),
+            dest_skills_dir.display()
+        ));
+    }
 }
 
 /// Read a workspace file by name (e.g. "SOUL.md").
@@ -126,13 +215,7 @@ pub fn read_workspace_file(workspace_dir: &Path, filename: &str) -> Option<Strin
 }
 
 /// Workspace file names used for system prompt injection.
-pub const PROMPT_FILES: &[&str] = &[
-    "AGENTS.md",
-    "SOUL.md",
-    "IDENTITY.md",
-    "USER.md",
-    "TOOLS.md",
-];
+pub const PROMPT_FILES: &[&str] = &["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md", "TOOLS.md"];
 
 /// Read all prompt-relevant workspace files and return their contents.
 /// Used to build the agent system prompt on each request.
