@@ -1,3 +1,4 @@
+pub mod agents;
 pub mod clawhub;
 
 use std::path::PathBuf;
@@ -26,6 +27,21 @@ pub struct SkillView {
     pub name: String,
     pub description: String,
     pub emoji: Option<String>,
+}
+
+/// A workspace file view for templates.
+pub struct WorkspaceFileView {
+    pub name: String,
+    pub icon: String,
+    pub hint: String,
+    pub content: String,
+    pub size_display: String,
+}
+
+/// Extra file entry (non-key files in workspace).
+pub struct ExtraFileView {
+    pub name: String,
+    pub size_display: String,
 }
 
 /// A search result with pre-computed installed flag for templates.
@@ -89,6 +105,35 @@ struct SkillDetailTemplate {
     detail: clawhub::SkillDetail,
     query: String,
     installed: bool,
+}
+
+#[derive(Template)]
+#[template(path = "admin/workspace.html")]
+struct WorkspaceTemplate {
+    port: u16,
+    workspace_dir: String,
+    files: Vec<WorkspaceFileView>,
+    extra_files: Vec<ExtraFileView>,
+}
+
+#[derive(Template)]
+#[template(path = "admin/agents.html")]
+struct AgentsTemplate {
+    port: u16,
+    agents: Vec<agents::AgentInfo>,
+    flash_ok: Option<String>,
+    flash_err: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "admin/chat.html")]
+struct ChatTemplate {
+    port: u16,
+    gateway_port: u16,
+    agent_id: String,
+    agent_display_name: String,
+    session_key: String,
+    agents: Vec<agents::AgentInfo>,
 }
 
 mod filters {
@@ -161,6 +206,11 @@ pub fn create_admin_router(state: AdminState) -> Router {
         .route("/skills/search", get(skills_search_handler))
         .route("/skills/install", post(skills_install_handler))
         .route("/skills/detail", get(skills_detail_handler))
+        .route("/workspace", get(workspace_handler))
+        .route("/agents", get(agents_handler))
+        .route("/agents/create", post(agents_create_handler))
+        .route("/agents/delete", post(agents_delete_handler))
+        .route("/chat", get(chat_handler))
         .route("/config", get(config_handler))
         .route("/config/save", post(config_save_handler))
         .with_state(Arc::new(state))
@@ -354,6 +404,176 @@ async fn skills_detail_handler(
         ))
         .into_response(),
     }
+}
+
+async fn workspace_handler(State(st): State<Arc<AdminState>>) -> impl IntoResponse {
+    let ws_dir = get_workspace_dir();
+
+    // Key files with icons and hints
+    let key_files: Vec<(&str, &str, &str)> = vec![
+        ("SOUL.md", "🧠", "AI 的性格和核心价值观 — 它觉得自己是谁"),
+        ("IDENTITY.md", "🪪", "AI 的名字、形象、签名 emoji"),
+        ("USER.md", "👤", "关于你（用户）的信息 — AI 觉得你是谁"),
+        ("AGENTS.md", "📋", "行为指令 — 安全边界、群聊规则、记忆策略"),
+        ("HEARTBEAT.md", "💓", "定期关注清单 — AI 心跳检查时执行"),
+        ("MEMORY.md", "📝", "AI 自维护的长期记忆"),
+        ("TOOLS.md", "🔧", "工具使用说明和本地配置"),
+        ("BOOTSTRAP.md", "🚀", "首次运行引导（完成后会被 AI 删除）"),
+    ];
+
+    let key_names: std::collections::HashSet<&str> = key_files.iter().map(|(n, _, _)| *n).collect();
+
+    let mut files = Vec::new();
+    for (name, icon, hint) in &key_files {
+        let path = ws_dir.join(name);
+        let (content, size_display) = if path.exists() {
+            let c = std::fs::read_to_string(&path).unwrap_or_default();
+            let size = c.len();
+            let display = if size >= 1024 {
+                format!("{:.1} KB", size as f64 / 1024.0)
+            } else {
+                format!("{} B", size)
+            };
+            (c, display)
+        } else {
+            (String::new(), "不存在".to_string())
+        };
+        files.push(WorkspaceFileView {
+            name: name.to_string(),
+            icon: icon.to_string(),
+            hint: hint.to_string(),
+            content,
+            size_display,
+        });
+    }
+
+    // Collect extra files in workspace root (not in key_files, not directories)
+    let mut extra_files = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&ws_dir) {
+        for entry in entries.flatten() {
+            let fname = entry.file_name().to_string_lossy().to_string();
+            if key_names.contains(fname.as_str()) {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_file() {
+                    let size = meta.len();
+                    let display = if size >= 1024 {
+                        format!("{:.1} KB", size as f64 / 1024.0)
+                    } else {
+                        format!("{} B", size)
+                    };
+                    extra_files.push(ExtraFileView {
+                        name: fname,
+                        size_display: display,
+                    });
+                }
+            }
+        }
+    }
+    extra_files.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let tmpl = WorkspaceTemplate {
+        port: st.gateway_port,
+        workspace_dir: ws_dir.to_string_lossy().to_string(),
+        files,
+        extra_files,
+    };
+    Html(
+        tmpl.render()
+            .unwrap_or_else(|e| format!("Template error: {e}")),
+    )
+}
+
+async fn agents_handler(State(st): State<Arc<AdminState>>) -> impl IntoResponse {
+    let agent_list = agents::list_agents();
+    let tmpl = AgentsTemplate {
+        port: st.gateway_port,
+        agents: agent_list,
+        flash_ok: None,
+        flash_err: None,
+    };
+    Html(
+        tmpl.render()
+            .unwrap_or_else(|e| format!("Template error: {e}")),
+    )
+}
+
+#[derive(Deserialize)]
+struct AgentCreateForm {
+    id: String,
+}
+
+async fn agents_create_handler(
+    State(st): State<Arc<AdminState>>,
+    Form(form): Form<AgentCreateForm>,
+) -> impl IntoResponse {
+    let (flash_ok, flash_err) = match agents::create_agent(&form.id) {
+        Ok(ws_dir) => (
+            Some(format!(
+                "Agent「{}」创建成功！workspace: {}",
+                form.id,
+                ws_dir.display()
+            )),
+            None,
+        ),
+        Err(e) => (None, Some(format!("创建失败：{e}"))),
+    };
+    let agent_list = agents::list_agents();
+    let tmpl = AgentsTemplate {
+        port: st.gateway_port,
+        agents: agent_list,
+        flash_ok,
+        flash_err,
+    };
+    Html(
+        tmpl.render()
+            .unwrap_or_else(|e| format!("Template error: {e}")),
+    )
+}
+
+#[derive(Deserialize)]
+struct AgentDeleteForm {
+    id: String,
+}
+
+async fn agents_delete_handler(Form(form): Form<AgentDeleteForm>) -> impl IntoResponse {
+    let _ = agents::delete_agent(&form.id);
+    Redirect::to("/agents")
+}
+
+#[derive(Deserialize)]
+struct ChatParams {
+    agent: Option<String>,
+}
+
+async fn chat_handler(
+    State(st): State<Arc<AdminState>>,
+    Query(params): Query<ChatParams>,
+) -> impl IntoResponse {
+    let agent_list = agents::list_agents();
+    let agent_id = params.agent.unwrap_or_else(|| "main".to_string());
+
+    let agent_display = agent_list
+        .iter()
+        .find(|a| a.id == agent_id)
+        .map(|a| a.display_name.clone())
+        .unwrap_or_else(|| format!("Agent: {}", agent_id));
+
+    let session_key = agents::agent_session_key(&agent_id);
+
+    let tmpl = ChatTemplate {
+        port: st.admin_port,
+        gateway_port: st.gateway_port,
+        agent_id,
+        agent_display_name: agent_display,
+        session_key,
+        agents: agent_list,
+    };
+    Html(
+        tmpl.render()
+            .unwrap_or_else(|e| format!("Template error: {e}")),
+    )
 }
 
 async fn config_handler(State(st): State<Arc<AdminState>>) -> impl IntoResponse {

@@ -77,6 +77,26 @@ pub fn resolve_workspace_dir(workspace_override: Option<&str>) -> PathBuf {
     resolve_state_dir().join("workspace")
 }
 
+/// Resolve workspace directory for a specific agent id.
+/// Matches TypeScript `resolveAgentWorkspaceDir` in `src/agents/agent-scope.ts`.
+/// - "main" (or default) → default workspace
+/// - other ids → `workspace-{id}` next to the default workspace
+pub fn resolve_agent_workspace_dir(workspace_override: Option<&str>, agent_id: &str) -> PathBuf {
+    let default_ws = resolve_workspace_dir(workspace_override);
+    let normalized = agent_id.trim().to_lowercase();
+    if normalized.is_empty() || normalized == "main" {
+        return default_ws;
+    }
+    let parent = default_ws.parent().unwrap_or(Path::new("."));
+    let agent_ws = parent.join(format!("workspace-{}", normalized));
+    if agent_ws.exists() {
+        agent_ws
+    } else {
+        // Fall back to default workspace if agent-specific one doesn't exist
+        default_ws
+    }
+}
+
 /// Ensure the workspace directory exists and all template files are present.
 /// Missing files are created from embedded templates; existing files are never overwritten.
 /// Called on gateway startup.

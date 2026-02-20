@@ -337,12 +337,14 @@ pub async fn dispatch_inbound_message(
 
     // Workspace prompt files (AGENTS.md, SOUL.md, IDENTITY.md, USER.md, TOOLS.md)
     // Matches TypeScript agent workspace prompt injection.
+    // Per-agent workspace: agent_id "research" → workspace-research/
     let workspace_override = cfg
         .agents
         .as_ref()
         .and_then(|a| a.defaults.as_ref())
         .and_then(|d| d.workspace.as_deref());
-    let workspace_dir = crate::workspace::resolve_workspace_dir(workspace_override);
+    let workspace_dir =
+        crate::workspace::resolve_agent_workspace_dir(workspace_override, &agent_id);
     let workspace_files = crate::workspace::read_prompt_files(&workspace_dir);
     for (name, content) in &workspace_files {
         system_parts.push(format!("<!-- {name} -->\n{content}"));
@@ -362,7 +364,8 @@ pub async fn dispatch_inbound_message(
     }
 
     // Skills injection (wiring agent/skills/workspace into the prompt)
-    let skills_dir = resolve_skills_dir();
+    // Per-agent skills: use workspace_dir/skills/ (already resolved per agent)
+    let skills_dir = workspace_dir.join("skills");
     let skill_entries = load_skill_entries(&skills_dir);
     if !skill_entries.is_empty() {
         let snapshot = SkillSnapshot {

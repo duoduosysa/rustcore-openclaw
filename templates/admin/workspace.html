@@ -1,0 +1,38 @@
+{% extends "admin/base.html" %}
+{% block title %}Workspace 文件{% endblock %}
+{% block content %}
+<h1>Workspace 文件（只读）</h1>
+
+<div class="card">
+  <p class="muted">路径：<code>{{ workspace_dir }}</code></p>
+</div>
+
+{% for f in files %}
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+    <h2 style="margin:0">{{ f.icon }} {{ f.name }}</h2>
+    <span class="muted" style="font-size:12px">{{ f.size_display }}</span>
+  </div>
+  <p class="muted" style="margin-bottom:12px">{{ f.hint }}</p>
+  {% if f.content.is_empty() %}
+  <p class="muted">（文件为空或不存在）</p>
+  {% else %}
+  <pre style="background:#0d1117;border:1px solid #30363d;border-radius:6px;padding:16px;overflow-x:auto;font-size:13px;line-height:1.5;color:#c9d1d9;white-space:pre-wrap;word-break:break-word;max-height:400px;overflow-y:auto">{{ f.content }}</pre>
+  {% endif %}
+</div>
+{% endfor %}
+
+{% if extra_files.len() > 0 %}
+<div class="card">
+  <h2>其他文件</h2>
+  <table>
+    <thead><tr><th>文件名</th><th>大小</th></tr></thead>
+    <tbody>
+    {% for ef in extra_files %}
+    <tr><td>{{ ef.name }}</td><td class="muted">{{ ef.size_display }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+{% endblock %}

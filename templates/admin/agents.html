@@ -1,0 +1,73 @@
+{% extends "admin/base.html" %}
+{% block title %}Agent 管理{% endblock %}
+{% block content %}
+<h1>Agent 管理</h1>
+
+{% if let Some(msg) = flash_ok %}
+<div class="flash flash-ok">{{ msg }}</div>
+{% endif %}
+{% if let Some(msg) = flash_err %}
+<div class="flash flash-err">{{ msg }}</div>
+{% endif %}
+
+<div class="card">
+  <h2>创建新 Agent</h2>
+  <form method="post" action="/agents/create" class="search-bar" style="margin-bottom:0">
+    <input type="text" name="id" placeholder="Agent ID（英文/数字/连字符，如 research、coding-helper）" required pattern="[a-zA-Z0-9\-]+" style="flex:1">
+    <button type="submit" class="btn btn-primary">创建</button>
+  </form>
+  <p class="muted" style="margin-top:8px;font-size:12px">创建时会从默认 Agent 复制全套 md 文件和 skills，之后各自独立。</p>
+</div>
+
+<div class="card">
+  <h2>Agent 列表（{{ agents.len() }}）</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Agent</th>
+        <th>文件状态</th>
+        <th>Skills</th>
+        <th style="width:140px">操作</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for a in agents %}
+      <tr>
+        <td>
+          <strong>{{ a.display_name }}</strong>
+          <br><span class="muted">{{ a.id }}</span>
+          {% if a.is_default %}<span class="badge badge-info" style="margin-left:4px">默认</span>{% endif %}
+        </td>
+        <td>
+          {% if a.has_soul %}<span title="SOUL.md">🧠</span>{% endif %}
+          {% if a.has_identity %}<span title="IDENTITY.md">🪪</span>{% endif %}
+          {% if a.has_user %}<span title="USER.md">👤</span>{% endif %}
+          {% if a.has_heartbeat %}<span title="HEARTBEAT.md">💓</span>{% endif %}
+          {% if a.has_memory %}<span title="MEMORY.md">📝</span>{% endif %}
+        </td>
+        <td class="muted">{{ a.skill_count }}</td>
+        <td>
+          <a href="/chat?agent={{ a.id }}" class="btn btn-primary btn-sm">聊天</a>
+          {% if !a.is_default %}
+          <form method="post" action="/agents/delete" style="display:inline">
+            <input type="hidden" name="id" value="{{ a.id }}">
+            <button type="submit" class="btn btn-danger btn-sm" onclick="return confirm('确定删除 {{ a.id }}？所有文件将被清除。')">删除</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>说明</h2>
+  <ul style="padding-left:20px;color:#8b949e;font-size:13px">
+    <li>每个 Agent 有完全独立的 workspace（SOUL.md、USER.md、HEARTBEAT.md 等）</li>
+    <li>创建时从默认 Agent 复制全部文件，之后各自独立演化</li>
+    <li>点击「聊天」进入独立对话，使用该 Agent 的 session key</li>
+    <li>默认 Agent 不可删除，其他 Agent 删除后所有数据清除</li>
+  </ul>
+</div>
+{% endblock %}
