@@ -90,6 +90,10 @@ pub struct AgentDefaultsConfig {
     /// Timezone for timestamp injection. Matches TS `agents.defaults.timezone`.
     /// e.g. "Asia/Shanghai", "America/New_York", "UTC"
     pub timezone: Option<String>,
+    /// Workspace directory override. Matches TS `agents.defaults.workspace`.
+    pub workspace: Option<String>,
+    /// Skip bootstrap file creation. Matches TS `agents.defaults.skipBootstrap`.
+    pub skip_bootstrap: Option<bool>,
 }
 
 /// LLM provider credentials config.

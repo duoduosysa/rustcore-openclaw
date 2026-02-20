@@ -335,8 +335,20 @@ pub async fn dispatch_inbound_message(
     // ── Step 10: System prompt building (agent prompt + skills + memory) ──
     let mut system_parts: Vec<String> = Vec::new();
 
-    // Agent-specific system prompt from config
-    // (TS reads from agent workspace IDENTITY.md; we check config agents list)
+    // Workspace prompt files (AGENTS.md, SOUL.md, IDENTITY.md, USER.md, TOOLS.md)
+    // Matches TypeScript agent workspace prompt injection.
+    let workspace_override = cfg
+        .agents
+        .as_ref()
+        .and_then(|a| a.defaults.as_ref())
+        .and_then(|d| d.workspace.as_deref());
+    let workspace_dir = crate::workspace::resolve_workspace_dir(workspace_override);
+    let workspace_files = crate::workspace::read_prompt_files(&workspace_dir);
+    for (name, content) in &workspace_files {
+        system_parts.push(format!("<!-- {name} -->\n{content}"));
+    }
+
+    // Agent-specific system prompt from config (overrides/supplements workspace files)
     if let Some(agents) = &cfg.agents {
         if let Some(list) = &agents.list {
             for agent in list {

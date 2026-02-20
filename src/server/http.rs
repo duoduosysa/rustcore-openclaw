@@ -309,6 +309,15 @@ pub async fn start_http_server(config: OpenClawConfig) -> Result<(), GatewayErro
 
     let auth = resolve_gateway_auth(&config);
 
+    // Ensure workspace directory and template files exist
+    let workspace_override = config
+        .agents
+        .as_ref()
+        .and_then(|a| a.defaults.as_ref())
+        .and_then(|d| d.workspace.as_deref());
+    let workspace_dir = crate::workspace::resolve_workspace_dir(workspace_override);
+    crate::workspace::ensure_workspace(&workspace_dir);
+
     // Initialize chat session store with persistence directory
     let sessions_dir = crate::config::paths::resolve_sessions_dir();
     let chat_store = ChatSessionStore::with_dir(sessions_dir);

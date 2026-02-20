@@ -1,0 +1,230 @@
+use std::path::{Path, PathBuf};
+
+use crate::config::loader::resolve_state_dir;
+use crate::logging::create_subsystem_logger;
+
+/// Embedded workspace template files (compiled into the binary from rustcore/templates/).
+/// Matches TypeScript templates in `docs/reference/templates/`.
+struct Template {
+    filename: &'static str,
+    content: &'static str,
+}
+
+const TEMPLATES: &[Template] = &[
+    Template {
+        filename: "AGENTS.md",
+        content: include_str!("../templates/AGENTS.md"),
+    },
+    Template {
+        filename: "SOUL.md",
+        content: include_str!("../templates/SOUL.md"),
+    },
+    Template {
+        filename: "TOOLS.md",
+        content: include_str!("../templates/TOOLS.md"),
+    },
+    Template {
+        filename: "IDENTITY.md",
+        content: include_str!("../templates/IDENTITY.md"),
+    },
+    Template {
+        filename: "USER.md",
+        content: include_str!("../templates/USER.md"),
+    },
+    Template {
+        filename: "BOOTSTRAP.md",
+        content: include_str!("../templates/BOOTSTRAP.md"),
+    },
+    Template {
+        filename: "HEARTBEAT.md",
+        content: include_str!("../templates/HEARTBEAT.md"),
+    },
+];
+
+/// Strip YAML frontmatter (between `---` markers) from template content.
+/// Matches TypeScript `stripFrontMatter` in `src/agents/workspace.ts`.
+fn strip_frontmatter(content: &str) -> &str {
+    if !content.starts_with("---") {
+        return content;
+    }
+    // Find the closing `---` (must be on its own line)
+    if let Some(end_idx) = content[3..].find("\n---") {
+        let after = 3 + end_idx + "\n---".len();
+        content[after..].trim_start_matches(['\r', '\n'])
+    } else {
+        content
+    }
+}
+
+/// Resolve the workspace directory.
+/// Priority:
+/// 1. Config override (agents.defaults.workspace)
+/// 2. exe 同目录下的 `workspace/`
+/// 3. ~/.openclaw/workspace/
+pub fn resolve_workspace_dir(workspace_override: Option<&str>) -> PathBuf {
+    if let Some(ws) = workspace_override {
+        return PathBuf::from(ws);
+    }
+    // Check exe directory first
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            let local_ws = exe_dir.join("workspace");
+            if local_ws.exists() {
+                return local_ws;
+            }
+        }
+    }
+    resolve_state_dir().join("workspace")
+}
+
+/// Ensure the workspace directory exists and all template files are present.
+/// Missing files are created from embedded templates; existing files are never overwritten.
+/// Called on gateway startup.
+/// Matches TypeScript `ensureAgentWorkspace` in `src/agents/workspace.ts`.
+pub fn ensure_workspace(workspace_dir: &Path) {
+    let log = create_subsystem_logger("workspace");
+
+    // Create workspace directory if it doesn't exist
+    if let Err(e) = std::fs::create_dir_all(workspace_dir) {
+        log.warn(&format!(
+            "failed to create workspace dir {}: {e}",
+            workspace_dir.display()
+        ));
+        return;
+    }
+
+    let mut created = 0u32;
+    for tmpl in TEMPLATES {
+        let file_path = workspace_dir.join(tmpl.filename);
+        if file_path.exists() {
+            continue;
+        }
+        let content = strip_frontmatter(tmpl.content);
+        match std::fs::write(&file_path, content) {
+            Ok(()) => created += 1,
+            Err(e) => {
+                log.warn(&format!("failed to write {}: {e}", file_path.display()));
+            }
+        }
+    }
+
+    if created > 0 {
+        log.info(&format!(
+            "workspace ready: {} (created {created} template files)",
+            workspace_dir.display()
+        ));
+    } else {
+        log.info(&format!("workspace ready: {}", workspace_dir.display()));
+    }
+}
+
+/// Read a workspace file by name (e.g. "SOUL.md").
+/// Returns `None` if the file doesn't exist or can't be read.
+pub fn read_workspace_file(workspace_dir: &Path, filename: &str) -> Option<String> {
+    let path = workspace_dir.join(filename);
+    std::fs::read_to_string(&path).ok()
+}
+
+/// Workspace file names used for system prompt injection.
+pub const PROMPT_FILES: &[&str] = &[
+    "AGENTS.md",
+    "SOUL.md",
+    "IDENTITY.md",
+    "USER.md",
+    "TOOLS.md",
+];
+
+/// Read all prompt-relevant workspace files and return their contents.
+/// Used to build the agent system prompt on each request.
+pub fn read_prompt_files(workspace_dir: &Path) -> Vec<(String, String)> {
+    let mut results = Vec::new();
+    for &name in PROMPT_FILES {
+        if let Some(content) = read_workspace_file(workspace_dir, name) {
+            let trimmed = content.trim();
+            if !trimmed.is_empty() {
+                results.push((name.to_string(), trimmed.to_string()));
+            }
+        }
+    }
+    results
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn strip_frontmatter_with_yaml() {
+        let input = "---\ntitle: Test\n---\n# Hello";
+        assert_eq!(strip_frontmatter(input), "# Hello");
+    }
+
+    #[test]
+    fn strip_frontmatter_no_frontmatter() {
+        let input = "# Hello\nWorld";
+        assert_eq!(strip_frontmatter(input), "# Hello\nWorld");
+    }
+
+    #[test]
+    fn strip_frontmatter_unclosed() {
+        let input = "---\ntitle: Test\n# No closing marker";
+        assert_eq!(strip_frontmatter(input), input);
+    }
+
+    #[test]
+    fn templates_are_embedded() {
+        // Verify all templates are non-empty
+        for tmpl in TEMPLATES {
+            assert!(
+                !tmpl.content.is_empty(),
+                "template {} is empty",
+                tmpl.filename
+            );
+        }
+    }
+
+    #[test]
+    fn ensure_workspace_creates_files() {
+        let tmp = std::env::temp_dir().join("openclaw-ws-test");
+        let _ = fs::remove_dir_all(&tmp);
+        ensure_workspace(&tmp);
+
+        for tmpl in TEMPLATES {
+            let path = tmp.join(tmpl.filename);
+            assert!(path.exists(), "{} should exist", tmpl.filename);
+            let content = fs::read_to_string(&path).unwrap();
+            // Should NOT contain frontmatter
+            assert!(
+                !content.starts_with("---"),
+                "{} should have frontmatter stripped",
+                tmpl.filename
+            );
+        }
+
+        // Cleanup
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn ensure_workspace_does_not_overwrite() {
+        let tmp = std::env::temp_dir().join("openclaw-ws-test-no-overwrite");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        // Write a custom SOUL.md
+        let custom = "# My Custom Soul";
+        fs::write(tmp.join("SOUL.md"), custom).unwrap();
+
+        ensure_workspace(&tmp);
+
+        // Custom content should be preserved
+        let content = fs::read_to_string(tmp.join("SOUL.md")).unwrap();
+        assert_eq!(content, custom);
+
+        // Other files should have been created
+        assert!(tmp.join("AGENTS.md").exists());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}

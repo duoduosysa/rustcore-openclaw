@@ -15,3 +15,4 @@ pub mod plugins;
 pub mod server;
 pub mod telegram;
 pub mod version;
+pub mod workspace;
